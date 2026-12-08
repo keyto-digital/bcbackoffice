@@ -1,4 +1,7 @@
-const AUTH_API_URL = (import.meta.env.VITE_AUTH_API_URL || "http://localhost:3001").replace(/\/+$/, "");
+const AUTH_API_URL = (
+  import.meta.env.VITE_AUTH_API_URL ||
+  (import.meta.env.PROD ? "" : "http://localhost:3001")
+).replace(/\/+$/, "");
 
 export type CustomUser = {
   id: string; name: string; role: string | null; access: string[];
