@@ -278,7 +278,11 @@ export default function Sidebar({
 
         const typedData = data as unknown as Menu[];
 
-        const rootMenus = typedData.filter((menu) => !menu.parent);
+        const rootMenus = typedData.filter(
+          (menu) =>
+            !menu.parent &&
+            menu.label?.trim().toLowerCase() !== "keberangkatan",
+        );
 
         const subMenus = typedData.filter((menu) => menu.parent);
 

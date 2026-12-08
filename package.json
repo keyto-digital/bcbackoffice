@@ -1,5 +1,5 @@
 {
-  "name": "prshuttle",
+  "name": "bcbackoffice",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -69,16 +69,16 @@
     "typescript": "~5.8.3",
     "vite": "^7.1.7"
   },
-  "description": "This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.",
+  "description": "BCB Back Office",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/kyoshi86-gif/Putra-Remaja-Shuttle.git"
+    "url": "git+https://github.com/keyto-digital/bcbackoffice.git"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "bugs": {
-    "url": "https://github.com/kyoshi86-gif/Putra-Remaja-Shuttle/issues"
+    "url": "https://github.com/keyto-digital/bcbackoffice/issues"
   },
-  "homepage": "https://github.com/kyoshi86-gif/Putra-Remaja-Shuttle#readme"
+  "homepage": "https://github.com/keyto-digital/bcbackoffice#readme"
 }

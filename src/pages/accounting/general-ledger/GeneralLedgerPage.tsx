@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { X } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import Pagination from "@/components/common/Pagination";
@@ -70,7 +71,17 @@ const firstDayOfMonth = `${today.slice(0, 8)}01`;
 
 const OPENING_FETCH_SIZE = 1000;
 
+const isValidDateParam = (value: string | null): value is string =>
+  Boolean(value && /^\d{4}-\d{2}-\d{2}$/.test(value));
+
 export default function GeneralLedgerPage() {
+  const [searchParams] = useSearchParams();
+  const urlAccountId = searchParams.get("accountId")?.trim() ?? "";
+  const urlAccountCode = searchParams.get("accountCode")?.trim() ?? "";
+  const urlEntityId = searchParams.get("entityId")?.trim() ?? "";
+  const urlStartDate = searchParams.get("startDate");
+  const urlEndDate = searchParams.get("endDate");
+
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [entities, setEntities] = useState<Entity[]>([]);
   const [journals, setJournals] = useState<Journal[]>([]);
@@ -79,10 +90,14 @@ export default function GeneralLedgerPage() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
 
-  const [selectedAccountId, setSelectedAccountId] = useState("");
-  const [selectedEntityId, setSelectedEntityId] = useState("");
-  const [startDate, setStartDate] = useState(firstDayOfMonth);
-  const [endDate, setEndDate] = useState(today);
+  const [selectedAccountId, setSelectedAccountId] = useState(urlAccountId);
+  const [selectedEntityId, setSelectedEntityId] = useState(urlEntityId);
+  const [startDate, setStartDate] = useState(
+    isValidDateParam(urlStartDate) ? urlStartDate : firstDayOfMonth,
+  );
+  const [endDate, setEndDate] = useState(
+    isValidDateParam(urlEndDate) ? urlEndDate : today,
+  );
 
   const [loading, setLoading] = useState(false);
   const [masterLoading, setMasterLoading] = useState(true);
@@ -121,7 +136,25 @@ export default function GeneralLedgerPage() {
         setAccounts(accountRows);
 
         if (accountRows.length > 0) {
-          setSelectedAccountId(accountRows[0].id);
+          const matchedById = urlAccountId
+            ? accountRows.find((acc) => acc.id === urlAccountId)
+            : undefined;
+          const matchedByCode =
+            !matchedById && urlAccountCode
+              ? accountRows.find((acc) => acc.code === urlAccountCode)
+              : undefined;
+
+          if (matchedById) {
+            setSelectedAccountId(matchedById.id);
+          } else if (matchedByCode) {
+            setSelectedAccountId(matchedByCode.id);
+          } else {
+            setSelectedAccountId((prev) =>
+              prev && accountRows.some((acc) => acc.id === prev)
+                ? prev
+                : accountRows[0].id,
+            );
+          }
         }
       }
 
@@ -149,7 +182,12 @@ export default function GeneralLedgerPage() {
     let cancelled = false;
 
     const loadOpeningBalance = async () => {
-      if (!selectedAccountId || !startDate || startDate > endDate) {
+      if (
+        masterLoading ||
+        !selectedAccountId ||
+        !startDate ||
+        startDate > endDate
+      ) {
         setOpeningBalance(0);
         return;
       }
@@ -228,7 +266,14 @@ export default function GeneralLedgerPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedAccountId, selectedEntityId, startDate, endDate, accounts]);
+  }, [
+    selectedAccountId,
+    selectedEntityId,
+    startDate,
+    endDate,
+    accounts,
+    masterLoading,
+  ]);
 
   /*
    * Ambil data Buku Besar yang sedang ditampilkan.

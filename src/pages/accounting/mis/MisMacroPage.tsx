@@ -1115,6 +1115,8 @@ export default function MisMacroPage() {
                                     (
                                       item,
                                     ) => {
+                                      const isFutureMonth =
+                                        item.value > month;
                                       const value =
                                         getMonthValue(
                                           row,
@@ -1126,10 +1128,18 @@ export default function MisMacroPage() {
                                           key={`${row.account_id}-${item.value}`}
                                           className="border-r border-slate-100 bg-white px-2 py-2 text-right"
                                         >
-                                          <span className="text-xs text-slate-700">
-                                            {formatNumber(
-                                              value,
-                                            )}
+                                          <span
+                                            className={
+                                              isFutureMonth
+                                                ? "text-xs text-slate-300"
+                                                : "text-xs text-slate-700"
+                                            }
+                                          >
+                                            {isFutureMonth
+                                              ? "-"
+                                              : formatNumber(
+                                                  value,
+                                                )}
                                           </span>
                                         </div>
                                       );
@@ -1230,6 +1240,8 @@ export default function MisMacroPage() {
 
                   {MONTHS.map(
                     (item) => {
+                      const isFutureMonth =
+                        item.value > month;
                       const total = rows.reduce(
                         (sum, row) =>
                           sum +
@@ -1246,11 +1258,17 @@ export default function MisMacroPage() {
                       return (
                         <div
                           key={`total-${item.value}`}
-                          className="border-r border-slate-200 px-2 py-3 text-right text-slate-700"
+                          className={`border-r border-slate-200 px-2 py-3 text-right ${
+                            isFutureMonth
+                              ? "text-slate-300"
+                              : "text-slate-700"
+                          }`}
                         >
-                          {formatNumber(
-                            total,
-                          )}
+                          {isFutureMonth
+                            ? "-"
+                            : formatNumber(
+                                total,
+                              )}
                         </div>
                       );
                     },

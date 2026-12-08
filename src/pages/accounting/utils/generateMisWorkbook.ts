@@ -33,6 +33,9 @@ export type MisMacroExportRow = {
   nov: number;
   december: number;
 
+  budget_months?: number[];
+  last_year_months?: number[];
+
   last_month: number;
   actual: number;
   budget: number;
@@ -761,15 +764,22 @@ function buildMacroSheet(
     ];
 
     for (let monthIndex = 0; monthIndex < 12; monthIndex += 1) {
+      if (monthIndex >= month) {
+        row.push(null, null, null);
+        continue;
+      }
+
       const actualValue = monthlyActuals[monthIndex];
 
-      const budgetValue =
-        monthIndex === month - 1
+      const budgetValue = item.budget_months
+        ? item.budget_months[monthIndex] ?? 0
+        : monthIndex === month - 1
           ? item.budget
           : 0;
 
-      const lastYearValue =
-        monthIndex === month - 1
+      const lastYearValue = item.last_year_months
+        ? item.last_year_months[monthIndex] ?? 0
+        : monthIndex === month - 1
           ? item.last_year
           : 0;
 
@@ -1257,9 +1267,13 @@ function buildMacroSheet(
           .join("+")
       : "0";
 
+  const firstFutureCol = 11 + month * 3;
+
   for (let col = 3; col <= 49; col += 1) {
     // K adalah separator dan harus tetap kosong, termasuk pada row 93:99.
     if (col === 10) continue;
+    // Bulan setelah periode yang dipilih dibiarkan kosong.
+    if (col >= firstFutureCol && col <= 46) continue;
 
     const colLetter = XLSX.utils.encode_col(col);
 
@@ -1710,6 +1724,7 @@ function buildPeriodSheet(
 function buildYearSummarySheet(
   macroRows: MisMacroExportRow[],
   year: number,
+  month = 12,
 ): XLSX.WorkSheet {
   /*
    * YEAR SUMMARY mengikuti persis struktur workbook referensi:
@@ -1828,6 +1843,10 @@ function buildYearSummarySheet(
     item: MisMacroExportRow,
     monthIndex: number,
   ): number => {
+    if (monthIndex >= month) {
+      return 0;
+    }
+
     const values = [
       item.jan,
       item.feb,
@@ -1908,6 +1927,11 @@ function buildYearSummarySheet(
     ];
 
     for (let monthIndex = 0; monthIndex < 12; monthIndex += 1) {
+      if (monthIndex >= month) {
+        row.push(null, null);
+        continue;
+      }
+
       const value = getMonthValue(item, monthIndex);
       const denominator = monthlyRevenueDenominators[monthIndex];
 
@@ -1952,10 +1976,11 @@ function buildYearSummarySheet(
     "TOTAL NET REVENUE",
     ytdRevenueDenominator,
     ytdRevenueDenominator === 0 ? 0 : 1,
-    ...monthlyRevenueDenominators.flatMap((value) => [
-      value,
-      value === 0 ? null : 1,
-    ]),
+    ...monthlyRevenueDenominators.flatMap((value, monthIndex) =>
+      monthIndex >= month
+        ? [null, null]
+        : [value, value === 0 ? null : 1],
+    ),
   ]);
 
   /*
@@ -1983,6 +2008,7 @@ function buildYearSummarySheet(
       ? 0
       : ytdCostTotal / ytdRevenueDenominator,
     ...Array.from({ length: 12 }, (_, monthIndex) => {
+      if (monthIndex >= month) return [null, null];
       const value = sumMonth(costItems, monthIndex);
       const revenue = monthlyRevenueDenominators[monthIndex];
 
@@ -2012,7 +2038,9 @@ function buildYearSummarySheet(
         ytdRevenueDenominator === 0
           ? 0
           : 0 / ytdRevenueDenominator,
-        ...Array.from({ length: 12 }, () => [0, 0]).flat(),
+        ...Array.from({ length: 12 }, (_, monthIndex) =>
+          monthIndex >= month ? [null, null] : [0, 0],
+        ).flat(),
       ]);
       continue;
     }
@@ -2026,6 +2054,7 @@ function buildYearSummarySheet(
         ? 0
         : ytdGroupTotal / ytdRevenueDenominator,
       ...Array.from({ length: 12 }, (_, monthIndex) => {
+        if (monthIndex >= month) return [null, null];
         const value = sumMonth(group.items, monthIndex);
         const revenue = monthlyRevenueDenominators[monthIndex];
 
@@ -2046,6 +2075,7 @@ function buildYearSummarySheet(
       ? 0
       : ytdExpenseTotal / ytdRevenueDenominator,
     ...Array.from({ length: 12 }, (_, monthIndex) => {
+      if (monthIndex >= month) return [null, null];
       const value = sumMonth(
         allExpenseItems,
         monthIndex,
@@ -2076,6 +2106,7 @@ function buildYearSummarySheet(
       ? 0
       : ytdGrossOperatingProfit / ytdRevenueDenominator,
     ...Array.from({ length: 12 }, (_, monthIndex) => {
+      if (monthIndex >= month) return [null, null];
       const revenue = monthlyRevenueDenominators[monthIndex];
       const cost = sumMonth(costItems, monthIndex);
       const expense = sumMonth(
@@ -2105,6 +2136,7 @@ function buildYearSummarySheet(
       ? 0
       : ytdNonOperatingTotal / ytdRevenueDenominator,
     ...Array.from({ length: 12 }, (_, monthIndex) => {
+      if (monthIndex >= month) return [null, null];
       const value = sumMonth(
         nonOperatingItems,
         monthIndex,
@@ -2134,6 +2166,7 @@ function buildYearSummarySheet(
       ? 0
       : ytdNetReturn / ytdRevenueDenominator,
     ...Array.from({ length: 12 }, (_, monthIndex) => {
+      if (monthIndex >= month) return [null, null];
       const revenue = monthlyRevenueDenominators[monthIndex];
       const cost = sumMonth(costItems, monthIndex);
       const expense = sumMonth(
@@ -4498,6 +4531,7 @@ export function generateMisWorkbook({
     buildYearSummarySheet(
       macroRows,
       year,
+      month,
     );
 
   XLSX.utils.book_append_sheet(

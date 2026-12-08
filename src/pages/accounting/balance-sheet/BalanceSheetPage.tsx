@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ExternalLink } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import { getCustomUser } from "@/lib/authUser";
 
@@ -491,15 +492,62 @@ export default function BalanceSheetPage() {
     }
   };
 
+  const buildGeneralLedgerUrl = (accountId: string) => {
+    const params = new URLSearchParams();
+    params.set("accountId", accountId);
+    if (asOfDate) {
+      params.set("startDate", `${asOfDate.slice(0, 8)}01`);
+      params.set("endDate", asOfDate);
+    }
+    if (selectedEntityId) {
+      params.set("entityId", selectedEntityId);
+    }
+    return `/buku-besar?${params.toString()}`;
+  };
+
+  const handleOpenGeneralLedger = (accountId: string) => {
+    if (window.getSelection()?.toString().trim()) return;
+    window.open(
+      buildGeneralLedgerUrl(accountId),
+      "_blank",
+      "noopener,noreferrer",
+    );
+  };
+
   const renderRows = (rows: BalanceSheetRow[]) =>
-    rows.map((row) => (
-      <tr key={row.id} className="border-t">
-        <td className="px-4 py-2 pl-10">
-          {row.code} - {row.name}
-        </td>
-        <td className="px-4 py-2 text-right">{formatCurrency(row.amount)}</td>
-      </tr>
-    ));
+    rows.map((row) => {
+      const ledgerUrl = buildGeneralLedgerUrl(row.id);
+
+      return (
+        <tr
+          key={row.id}
+          onClick={() => handleOpenGeneralLedger(row.id)}
+          title="Klik untuk buka Buku Besar akun ini di tab baru"
+          className="group cursor-pointer border-t transition-colors hover:bg-blue-50/60"
+        >
+          <td className="px-4 py-2 pl-10">
+            <a
+              href={ledgerUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(event) => event.stopPropagation()}
+              className="inline-flex items-center gap-1.5 text-gray-800 group-hover:text-blue-700 group-hover:underline"
+            >
+              <span>
+                {row.code} - {row.name}
+              </span>
+              <ExternalLink
+                size={13}
+                className="shrink-0 text-blue-600 opacity-0 transition-opacity group-hover:opacity-100"
+              />
+            </a>
+          </td>
+          <td className="px-4 py-2 text-right tabular-nums group-hover:text-blue-700">
+            {formatCurrency(row.amount)}
+          </td>
+        </tr>
+      );
+    });
 
   return (
     <div className="p-4 bg-white rounded shadow max-w-[1600px] mx-auto">

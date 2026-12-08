@@ -1,47 +1,5 @@
 [
   {
-    "key": "Keberangkatan",
-    "label": "Keberangkatan",
-    "sub": [
-      {
-        "label": "Dashboard",
-        "access": "dashboard",
-        "path": "/dashboard",
-        "component": "Dashboard"
-      },
-      {
-        "label": "Surat Jalan",
-        "access": "Keberangkatan -> Surat Jalan",
-        "path": "/surat-jalan",
-        "component": "SuratJalan"
-      },
-      {
-        "label": "Tambah Perpal",
-        "access": "surat_jalan.tambah_perpal",
-        "path": "/surat-jalan/tambah-perpal",
-        "component": "TambahPerpal"
-      },
-      {
-        "label": "Cetak Surat Jalan",
-        "access": "Keberangkatan -> Cetak Surat Jalan",
-        "path": "/cetak-surat-jalan",
-        "component": "CetakSuratJalan"
-      },
-      {
-        "label": "Uang Saku Driver",
-        "access": "Keberangkatan -> Uang Saku Driver",
-        "path": "/uang-saku-driver",
-        "component": "UangSakuDriver"
-      },
-      {
-        "label": "Premi Driver",
-        "access": "Keberangkatan -> Premi Driver",
-        "path": "/premi-driver",
-        "component": "PremiDriver"
-      }
-    ]
-  },
-  {
     "key": "Kasir",
     "label": "Kasir",
     "sub": [

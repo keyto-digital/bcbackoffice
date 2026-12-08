@@ -50,7 +50,11 @@ export default function EditRole() {
         return;
       }
 
-      const parents = data.filter((m) => !m.parent);
+      const parents = data.filter(
+        (m) =>
+          !m.parent &&
+          String(m.label ?? "").trim().toLowerCase() !== "keberangkatan",
+      );
       const structure: Record<string, MenuItem[]> = {};
 
       parents.forEach((parent) => {

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Building2,
   CalendarDays,
+  ExternalLink,
   FileSpreadsheet,
   Filter,
   Printer,
@@ -520,25 +521,61 @@ export default function IncomeStatementPage() {
     }
   };
 
-  const renderRows = (rows: ReportRow[]) =>
-    rows.map((row) => (
-      <tr
-        key={row.id}
-        className="border-b border-slate-100 transition-colors hover:bg-slate-50"
-      >
-        <td className="px-6 py-3 align-middle">
-          <div className="mx-auto w-full max-w-[520px] text-left">
-            <div className="font-medium text-slate-700">
-              {row.code} -{row.name}
-            </div>           
-          </div>
-        </td>
+  const buildGeneralLedgerUrl = (accountId: string) => {
+    const params = new URLSearchParams();
+    params.set("accountId", accountId);
+    if (startDate) params.set("startDate", startDate);
+    if (endDate) params.set("endDate", endDate);
+    if (selectedEntityId) params.set("entityId", selectedEntityId);
+    return `/buku-besar?${params.toString()}`;
+  };
 
-        <td className="whitespace-nowrap px-5 py-2.5 text-right text-sm font-medium tabular-nums text-slate-700">
-          {formatCurrency(row.amount)}
-        </td>
-      </tr>
-    ));
+  const handleOpenGeneralLedger = (accountId: string) => {
+    if (window.getSelection()?.toString().trim()) return;
+    window.open(
+      buildGeneralLedgerUrl(accountId),
+      "_blank",
+      "noopener,noreferrer",
+    );
+  };
+
+  const renderRows = (rows: ReportRow[]) =>
+    rows.map((row) => {
+      const ledgerUrl = buildGeneralLedgerUrl(row.id);
+
+      return (
+        <tr
+          key={row.id}
+          onClick={() => handleOpenGeneralLedger(row.id)}
+          title="Klik untuk buka Buku Besar akun ini di tab baru"
+          className="group cursor-pointer border-b border-slate-100 transition-colors hover:bg-blue-50/60"
+        >
+          <td className="px-6 py-3 align-middle">
+            <div className="mx-auto w-full max-w-[520px] text-left">
+              <a
+                href={ledgerUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(event) => event.stopPropagation()}
+                className="inline-flex items-center gap-1.5 font-medium text-slate-700 group-hover:text-blue-700 group-hover:underline"
+              >
+                <span>
+                  {row.code} - {row.name}
+                </span>
+                <ExternalLink
+                  size={13}
+                  className="shrink-0 text-blue-600 opacity-0 transition-opacity group-hover:opacity-100"
+                />
+              </a>
+            </div>
+          </td>
+
+          <td className="whitespace-nowrap px-5 py-2.5 text-right text-sm font-medium tabular-nums text-slate-700 group-hover:text-blue-700">
+            {formatCurrency(row.amount)}
+          </td>
+        </tr>
+      );
+    });
 
   const selectedEntity = entities.find(
     (entity) => entity.id === selectedEntityId,

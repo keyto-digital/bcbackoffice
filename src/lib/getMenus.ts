@@ -68,5 +68,7 @@ export async function getMenus(): Promise<MenuItem[]> {
     }
   });
 
-  return roots;
+  return roots.filter(
+    (item) => item.label.trim().toLowerCase() !== "keberangkatan",
+  );
 }

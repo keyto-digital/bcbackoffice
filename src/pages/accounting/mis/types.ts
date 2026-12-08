@@ -18,6 +18,9 @@ export type MisMacroRow = {
   nov: number;
   december: number;
 
+  budget_months: number[];
+  last_year_months: number[];
+
   last_month: number;
   actual: number;
   budget: number;

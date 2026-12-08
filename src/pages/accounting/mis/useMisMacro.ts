@@ -33,6 +33,13 @@ type RpcMisMacroRow = {
   last_year_ytd: number | string | null;
 };
 
+type RpcMisMonthlyRow = {
+  account_id: string;
+  month: number | string | null;
+  actual_amount: number | string | null;
+  budget_amount: number | string | null;
+};
+
 function toNumber(
   value: number | string | null | undefined,
 ) {
@@ -45,7 +52,25 @@ function toNumber(
 
 function mapRow(
   row: RpcMisMacroRow,
+  selectedMonth: number,
+  budgetMonths?: number[],
+  lastYearMonths?: number[],
 ): MisMacroRow {
+  const fallbackBudgets = Array.from(
+    { length: 12 },
+    (_, idx) =>
+      idx === selectedMonth - 1
+        ? toNumber(row.budget)
+        : 0,
+  );
+  const fallbackLastYear = Array.from(
+    { length: 12 },
+    (_, idx) =>
+      idx === selectedMonth - 1
+        ? toNumber(row.last_year)
+        : 0,
+  );
+
   return {
     account_id: row.account_id,
     account_code: row.account_code,
@@ -53,18 +78,21 @@ function mapRow(
     category_code: row.category_code,
     division_code: row.division_code,
 
-    jan: toNumber(row.jan),
-    feb: toNumber(row.feb),
-    mar: toNumber(row.mar),
-    apr: toNumber(row.apr),
-    may: toNumber(row.may),
-    jun: toNumber(row.jun),
-    jul: toNumber(row.jul),
-    aug: toNumber(row.aug),
-    sep: toNumber(row.sep),
-    oct: toNumber(row.oct),
-    nov: toNumber(row.nov),
-    december: toNumber(row.december),
+    jan: selectedMonth >= 1 ? toNumber(row.jan) : 0,
+    feb: selectedMonth >= 2 ? toNumber(row.feb) : 0,
+    mar: selectedMonth >= 3 ? toNumber(row.mar) : 0,
+    apr: selectedMonth >= 4 ? toNumber(row.apr) : 0,
+    may: selectedMonth >= 5 ? toNumber(row.may) : 0,
+    jun: selectedMonth >= 6 ? toNumber(row.jun) : 0,
+    jul: selectedMonth >= 7 ? toNumber(row.jul) : 0,
+    aug: selectedMonth >= 8 ? toNumber(row.aug) : 0,
+    sep: selectedMonth >= 9 ? toNumber(row.sep) : 0,
+    oct: selectedMonth >= 10 ? toNumber(row.oct) : 0,
+    nov: selectedMonth >= 11 ? toNumber(row.nov) : 0,
+    december: selectedMonth >= 12 ? toNumber(row.december) : 0,
+
+    budget_months: budgetMonths ?? fallbackBudgets,
+    last_year_months: lastYearMonths ?? fallbackLastYear,
 
     last_month: toNumber(
       row.last_month,
@@ -106,25 +134,74 @@ export function useMisMacro(
     setError(null);
 
     try {
-      const { data, error: rpcError } =
-        await supabase.rpc(
-          "get_mis_macro",
-          {
-            p_entity_id: entityId,
-            p_year: year,
-            p_month: month,
-          },
-        );
+      const [
+        macroRes,
+        currentMonthlyRes,
+        prevMonthlyRes,
+      ] = await Promise.all([
+        supabase.rpc("get_mis_macro", {
+          p_entity_id: entityId,
+          p_year: year,
+          p_month: month,
+        }),
+        supabase.rpc("get_mis_monthly", {
+          p_entity_id: entityId,
+          p_year: year,
+        }),
+        supabase.rpc("get_mis_monthly", {
+          p_entity_id: entityId,
+          p_year: year - 1,
+        }),
+      ]);
 
-      if (rpcError) {
-        throw rpcError;
+      if (macroRes.error) {
+        throw macroRes.error;
+      }
+
+      if (currentMonthlyRes.error) {
+        throw currentMonthlyRes.error;
+      }
+
+      if (prevMonthlyRes.error) {
+        throw prevMonthlyRes.error;
+      }
+
+      const budgetByAccount = new Map<string, number[]>();
+      for (const item of (currentMonthlyRes.data ?? []) as RpcMisMonthlyRow[]) {
+        const m = Number(item.month);
+        if (!item.account_id || m < 1 || m > 12) continue;
+        let arr = budgetByAccount.get(item.account_id);
+        if (!arr) {
+          arr = Array(12).fill(0);
+          budgetByAccount.set(item.account_id, arr);
+        }
+        arr[m - 1] = m <= month ? toNumber(item.budget_amount) : 0;
+      }
+
+      const lastYearByAccount = new Map<string, number[]>();
+      for (const item of (prevMonthlyRes.data ?? []) as RpcMisMonthlyRow[]) {
+        const m = Number(item.month);
+        if (!item.account_id || m < 1 || m > 12) continue;
+        let arr = lastYearByAccount.get(item.account_id);
+        if (!arr) {
+          arr = Array(12).fill(0);
+          lastYearByAccount.set(item.account_id, arr);
+        }
+        arr[m - 1] = m <= month ? toNumber(item.actual_amount) : 0;
       }
 
       const result =
-        (data ?? []) as RpcMisMacroRow[];
+        (macroRes.data ?? []) as RpcMisMacroRow[];
 
       setRows(
-        result.map(mapRow),
+        result.map((r) =>
+          mapRow(
+            r,
+            month,
+            budgetByAccount.get(r.account_id),
+            lastYearByAccount.get(r.account_id),
+          ),
+        ),
       );
     } catch (err) {
       console.error(
