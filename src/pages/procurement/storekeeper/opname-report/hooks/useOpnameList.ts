@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import type { PaginationMeta } from "@/lib/pagination/types";
 import type { OpnameDocument, OpnameFilter, OpnameItem } from "../types";
@@ -72,18 +72,100 @@ function normalizeItem(item: OpnameRpcItem): OpnameItem {
   };
 }
 
-function normalizeDocument(row: OpnameRpcRow): OpnameDocument {
+function compareOpnameItemsByAccount(a: OpnameItem, b: OpnameItem): number {
+  const codeA = (a.account_code ?? "").trim();
+  const codeB = (b.account_code ?? "").trim();
+  const nameA = (a.account_name ?? "").trim();
+  const nameB = (b.account_name ?? "").trim();
+  const hasAccA = Boolean(codeA || nameA);
+  const hasAccB = Boolean(codeB || nameB);
+
+  if (hasAccA !== hasAccB) {
+    return hasAccA ? -1 : 1;
+  }
+
+  const accCompare =
+    codeA.localeCompare(codeB, "id", { numeric: true }) ||
+    nameA.localeCompare(nameB, "id");
+  if (accCompare !== 0) {
+    return accCompare;
+  }
+
+  return (
+    (a.code ?? "").localeCompare(b.code ?? "", "id", { numeric: true }) ||
+    (a.name ?? "").localeCompare(b.name ?? "", "id")
+  );
+}
+
+function normalizeDocument(
+  row: OpnameRpcRow,
+  userMap?: Map<string, string>,
+): OpnameDocument {
+  const rawCreatedBy = row.created_by?.trim() || null;
+  const resolvedUserName = rawCreatedBy
+    ? userMap?.get(rawCreatedBy) ?? rawCreatedBy
+    : null;
+  const items = Array.isArray(row.items)
+    ? row.items.map(normalizeItem).sort(compareOpnameItemsByAccount)
+    : [];
+
   return {
     id: row.id || row.reference,
     reference: row.reference,
     movement_date: row.movement_date,
     created_at: row.created_at,
     created_by: row.created_by,
+    created_by_name: resolvedUserName,
     store: row.store,
-    items: Array.isArray(row.items) ? row.items.map(normalizeItem) : [],
+    items,
     totalDifference: Number(Number(row.total_difference ?? 0).toFixed(6)),
     totalValue: Number(row.total_value ?? 0),
   };
+}
+
+export async function fetchOpnameDocumentByReference(
+  reference: string,
+): Promise<OpnameDocument | null> {
+  const cleanRef = reference.trim();
+  if (!cleanRef) return null;
+
+  const [rpcRes, usersRes] = await Promise.all([
+    supabase.rpc("get_opname_documents", {
+      p_date_from: null,
+      p_date_to: null,
+      p_store_id: null,
+      p_keyword: cleanRef,
+      p_page: 1,
+      p_page_size: 25,
+    }),
+    supabase.from("custom_users").select("id,user_id,name"),
+  ]);
+
+  if (rpcRes.error) {
+    throw rpcRes.error;
+  }
+
+  const userMap = new Map<string, string>();
+  if (!usersRes.error) {
+    for (const u of (usersRes.data ?? []) as Array<{
+      id?: string | null;
+      user_id?: string | null;
+      name?: string | null;
+    }>) {
+      const cleanName = u.name?.trim();
+      if (!cleanName) continue;
+      if (u.id) userMap.set(String(u.id).trim(), cleanName);
+      if (u.user_id) userMap.set(String(u.user_id).trim(), cleanName);
+    }
+  }
+
+  const rows = (rpcRes.data ?? []) as OpnameRpcRow[];
+  const exactRow =
+    rows.find(
+      (r) => (r.reference ?? "").trim().toLowerCase() === cleanRef.toLowerCase(),
+    ) ?? rows[0];
+
+  return exactRow ? normalizeDocument(exactRow, userMap) : null;
 }
 
 function flattenDocuments(docs: OpnameDocument[]): OpnameDocument[] {
@@ -113,6 +195,37 @@ export function useOpnameList() {
   const [paginationMeta, setPaginationMeta] = useState<PaginationMeta>(
     createEmptyPagination(DEFAULT_PAGE_SIZE),
   );
+  const userMapRef = useRef<Map<string, string> | null>(null);
+
+  const getUserMap = useCallback(async (): Promise<Map<string, string>> => {
+    if (userMapRef.current) {
+      return userMapRef.current;
+    }
+
+    const map = new Map<string, string>();
+    const { data, error } = await supabase
+      .from("custom_users")
+      .select("id,user_id,name");
+
+    if (error) {
+      console.error("Load custom_users gagal:", error);
+      return map;
+    }
+
+    for (const user of (data ?? []) as Array<{
+      id?: string | null;
+      user_id?: string | null;
+      name?: string | null;
+    }>) {
+      const cleanName = user.name?.trim();
+      if (!cleanName) continue;
+      if (user.id) map.set(String(user.id).trim(), cleanName);
+      if (user.user_id) map.set(String(user.user_id).trim(), cleanName);
+    }
+
+    userMapRef.current = map;
+    return map;
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -164,6 +277,7 @@ export function useOpnameList() {
    * di-flatten menjadi baris per item dan paginasi UI diterapkan ke baris item.
    */
   const loadAllDocuments = useCallback(async (currentFilter: OpnameFilter) => {
+    const userMap = await getUserMap();
     const result: OpnameDocument[] = [];
     let page = 1;
     let expectedTotal = 0;
@@ -187,14 +301,14 @@ export function useOpnameList() {
         expectedTotal = Number(rows[0]?.total_count ?? 0);
       }
 
-      result.push(...rows.map(normalizeDocument));
+      result.push(...rows.map((r) => normalizeDocument(r, userMap)));
 
       if (result.length >= expectedTotal || rows.length < RPC_BATCH_SIZE) break;
       page += 1;
     }
 
     return result;
-  }, []);
+  }, [getUserMap]);
 
   const applyPage = useCallback(
     (allRows: OpnameDocument[], requestedPage: number, pageSize: number) => {

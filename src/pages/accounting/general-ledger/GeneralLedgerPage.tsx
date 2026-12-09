@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { X } from "lucide-react";
+import { ExternalLink, X } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import Pagination from "@/components/common/Pagination";
 import {
@@ -12,6 +12,9 @@ import { printReport } from "@/utils/printReport";
 import { getCustomUser } from "@/lib/authUser";
 import { formatDateIndonesia } from "@/pages/procurement/utils/date";
 import SearchableSelect from "@/components/common/SearchableSelect";
+import OpnameDetailModal from "@/pages/procurement/storekeeper/opname-report/components/OpnameDetailModal";
+import { fetchOpnameDocumentByReference } from "@/pages/procurement/storekeeper/opname-report/hooks/useOpnameList";
+import type { OpnameDocument } from "@/pages/procurement/storekeeper/opname-report/types";
 
 type Account = {
   id: string;
@@ -46,6 +49,7 @@ type Journal = {
   description: string | null;
   entity_id: string | null;
   user_id?: string | null;
+  created_by?: string | null;
   journal_details: JournalDetail[];
 };
 
@@ -89,6 +93,9 @@ export default function GeneralLedgerPage() {
   const [detailUserName, setDetailUserName] = useState<string>("");
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [opnameDetailDoc, setOpnameDetailDoc] =
+    useState<OpnameDocument | null>(null);
+  const [opnameDetailLoading, setOpnameDetailLoading] = useState(false);
 
   const [selectedAccountId, setSelectedAccountId] = useState(urlAccountId);
   const [selectedEntityId, setSelectedEntityId] = useState(urlEntityId);
@@ -734,7 +741,8 @@ export default function GeneralLedgerPage() {
           reference,
           description,
           entity_id,
-          user_id
+          user_id,
+          created_by
         `)
         .eq("id", journalId)
         .single();
@@ -778,17 +786,32 @@ export default function GeneralLedgerPage() {
         description: journal.description,
         entity_id: journal.entity_id,
         user_id: journal.user_id,
+        created_by: journal.created_by,
         journal_details: normalizedDetails,
       });
 
-      if (journal.user_id) {
-        const { data: user } = await supabase
+      const rawUserKey = String(
+        journal.user_id ?? journal.created_by ?? "",
+      ).trim();
+
+      if (rawUserKey) {
+        const { data: userById } = await supabase
           .from("custom_users")
           .select("name")
-          .eq("user_id", journal.user_id)
+          .eq("id", rawUserKey)
           .maybeSingle();
 
-        setDetailUserName(user?.name ?? "");
+        if (userById?.name) {
+          setDetailUserName(userById.name.trim());
+        } else if (/^[0-9a-f-]{36}$/i.test(rawUserKey)) {
+          const { data: userByUuid } = await supabase
+            .from("custom_users")
+            .select("name")
+            .eq("user_id", rawUserKey)
+            .maybeSingle();
+
+          setDetailUserName(userByUuid?.name?.trim() ?? "");
+        }
       }
     } catch (journalDetailError) {
       console.error("Gagal memuat detail jurnal:", journalDetailError);
@@ -806,6 +829,30 @@ export default function GeneralLedgerPage() {
     setDetailJournal(null);
     setDetailUserName("");
     setDetailError(null);
+  };
+
+  const handleOpenOpnameFromReference = async (reference: string) => {
+    const cleanRef = reference.trim();
+    if (!cleanRef || opnameDetailLoading) return;
+
+    setOpnameDetailLoading(true);
+    try {
+      const doc = await fetchOpnameDocumentByReference(cleanRef);
+      if (!doc) {
+        window.alert(`Dokumen Stock Opname "${cleanRef}" tidak ditemukan.`);
+        return;
+      }
+      setOpnameDetailDoc(doc);
+    } catch (err) {
+      console.error("Gagal memuat detail Stock Opname:", err);
+      window.alert(
+        err instanceof Error
+          ? `Gagal memuat detail Stock Opname: ${err.message}`
+          : "Gagal memuat detail Stock Opname.",
+      );
+    } finally {
+      setOpnameDetailLoading(false);
+    }
   };
 
   const handleExportExcel = async () => {
@@ -1262,7 +1309,31 @@ export default function GeneralLedgerPage() {
               </div>
               <div>
                 <div className="text-xs text-gray-500">No. Referensi</div>
-                <div className="font-medium text-gray-900">{detailJournal.reference || "-"}</div>
+                <div className="font-medium text-gray-900">
+                  {detailJournal.reference &&
+                  /^OPN-/i.test(detailJournal.reference.trim()) ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleOpenOpnameFromReference(
+                          detailJournal.reference!,
+                        )
+                      }
+                      disabled={opnameDetailLoading}
+                      title="Klik untuk membuka Detail Stock Opname"
+                      className="m-0 inline-flex items-center gap-1.5 border-0 bg-transparent p-0 text-left text-base font-semibold leading-normal text-blue-600 hover:text-blue-800 hover:underline disabled:cursor-wait disabled:opacity-60"
+                    >
+                      <span>
+                        {opnameDetailLoading
+                          ? `Memuat ${detailJournal.reference}...`
+                          : detailJournal.reference}
+                      </span>
+                      <ExternalLink size={14} className="shrink-0" />
+                    </button>
+                  ) : (
+                    detailJournal.reference || "-"
+                  )}
+                </div>
               </div>
               <div>
                 <div className="text-xs text-gray-500">Tanggal & Jam</div>
@@ -1273,7 +1344,10 @@ export default function GeneralLedgerPage() {
               <div>
                 <div className="text-xs text-gray-500">Input Oleh</div>
                 <div className="font-medium text-gray-900">
-                  {detailUserName || detailJournal.user_id || "-"}
+                  {detailUserName ||
+                    detailJournal.user_id ||
+                    detailJournal.created_by ||
+                    "-"}
                 </div>
               </div>
             </div>
@@ -1338,6 +1412,12 @@ export default function GeneralLedgerPage() {
           </div>
         </div>
       )}
+
+      <OpnameDetailModal
+        open={opnameDetailDoc !== null}
+        row={opnameDetailDoc}
+        onClose={() => setOpnameDetailDoc(null)}
+      />
 
       <Pagination
         meta={{

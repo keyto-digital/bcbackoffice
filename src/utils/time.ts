@@ -33,20 +33,24 @@ export function getWIBTimestamp(format: "display" | "iso" = "display"): string {
 export function getWIBTimestampFromUTC(val: string) {
   if (!val) return "";
 
+  const trimmed = val.trim();
+
   /*
    * Jika timestamp tidak memiliki timezone,
    * anggap nilainya sudah waktu lokal dan
    * jangan ditambah +7 jam lagi.
+   * Catatan: Postgres dapat mengirim offset 2 digit seperti "+00".
    */
   const hasTimezone =
-    /Z$/i.test(val) ||
-    /[+-]\d{2}:?\d{2}$/.test(val);
+    /Z$/i.test(trimmed) ||
+    /[+-]\d{2}(?::?\d{2})?$/.test(trimmed);
 
   if (!hasTimezone) {
-    const normalized = val.replace("T", " ");
+    const normalized = trimmed.replace("T", " ");
 
-    const [datePart, timePart = "00:00:00"] =
+    const [datePart, rawTimePart = "00:00:00"] =
       normalized.split(" ");
+    const timePart = rawTimePart.split(".")[0] || "00:00:00";
 
     const [yyyy, mm, dd] =
       datePart.split("-");
@@ -55,10 +59,18 @@ export function getWIBTimestampFromUTC(val: string) {
   }
 
   /*
+   * Normalisasi spasi menjadi "T" dan offset 2 digit ("+00") menjadi "+00:00"
+   * agar new Date() konsisten di semua browser.
+   */
+  const isoNormalized = trimmed
+    .replace(" ", "T")
+    .replace(/([+-]\d{2})$/, "$1:00");
+
+  /*
    * Timestamp UTC / memiliki timezone.
    * Konversi menggunakan timezone Asia/Jakarta.
    */
-  const date = new Date(val);
+  const date = new Date(isoNormalized);
 
   if (Number.isNaN(date.getTime())) {
     return "";

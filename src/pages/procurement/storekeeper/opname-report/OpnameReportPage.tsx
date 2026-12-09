@@ -4,6 +4,7 @@ import {
   money,
 } from "@/pages/procurement/utils/format";
 import { formatDateIndonesia } from "@/pages/procurement/utils/date";
+import { getWIBTimestampFromUTC } from "@/utils/time";
 import { getCustomUser } from "@/lib/authUser";
 import {
   exportReport,
@@ -85,8 +86,8 @@ export default function OpnameReportPage() {
           akunBiaya: item.account_code
             ? `${item.account_name ?? ""}`
             : item.account_name ?? "-",
-          user: doc.created_by ?? "-",
-          posting: doc.created_at,
+          user: doc.created_by_name ?? doc.created_by ?? "-",
+          posting: getWIBTimestampFromUTC(doc.created_at) || "-",
         };
       });
   };

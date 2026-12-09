@@ -26,6 +26,7 @@ export interface OpnameDocument {
   movement_date: string;
   created_at: string;
   created_by: string | null;
+  created_by_name?: string | null;
   store: {
     id: string;
     code: string;

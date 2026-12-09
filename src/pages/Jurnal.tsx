@@ -33,7 +33,8 @@ type Journal = {
   description: string;
   created_at: string;
   updated_at: string;
-  user_id: string;
+  user_id: string | null;
+  created_by?: string | null;
   entity_id: string;
   source_table?: string | null;
   source_id?: string | null;
@@ -130,8 +131,16 @@ export default function Jurnal() {
     name: string;
   };
 
+  type CustomUserOption = {
+    id: string;
+    user_id: string | null;
+    name: string;
+  };
+
   const [entities, setEntities] = useState<Entity[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [customUsers, setCustomUsers] = useState<CustomUserOption[]>([]);
+  const [userNameMap, setUserNameMap] = useState<Record<string, string>>({});
 
   const [editId, setEditId] = useState<string | null>(null);
 
@@ -265,8 +274,74 @@ export default function Jurnal() {
     setAccounts(data || []);
   };
 
+  const loadCustomUsers = async () => {
+    const { data } = await supabase
+      .from("custom_users")
+      .select("id, user_id, name");
+
+    if (!data) return;
+
+    const nextList: CustomUserOption[] = [];
+    const nextMap: Record<string, string> = {};
+
+    for (const row of data as Array<{
+      id: string | null;
+      user_id: string | null;
+      name: string | null;
+    }>) {
+      const displayName = row.name?.trim();
+      const idText = row.id ? String(row.id).trim() : "";
+      const uuidText = row.user_id ? String(row.user_id).trim() : null;
+
+      if (displayName) {
+        if (idText) nextMap[idText] = displayName;
+        if (uuidText) nextMap[uuidText] = displayName;
+        nextList.push({
+          id: idText,
+          user_id: uuidText,
+          name: displayName,
+        });
+      }
+    }
+
+    setCustomUsers(nextList);
+    setUserNameMap(nextMap);
+  };
+
+  const resolveUserName = useCallback(
+    (rawUserId?: string | null, fallbackUuid?: string | null): string => {
+      const key = String(rawUserId || fallbackUuid || "").trim();
+      if (!key) return "";
+      return userNameMap[key] || key;
+    },
+    [userNameMap],
+  );
+
+  const getMatchingUserIds = useCallback(
+    (keyword: string): string[] => {
+      const lower = keyword.trim().toLowerCase();
+      if (!lower) return [];
+
+      return Array.from(
+        new Set(
+          customUsers
+            .filter(
+              (u) =>
+                u.name.toLowerCase().includes(lower) ||
+                u.id.toLowerCase().includes(lower),
+            )
+            .flatMap((u) => [u.id, u.user_id])
+            .filter((val): val is string => Boolean(val && val.trim()))
+            .map((val) => `"${val.trim().replace(/"/g, "")}"`),
+        ),
+      );
+    },
+    [customUsers],
+  );
+
   useEffect(() => {
     loadAccounts();
+    loadCustomUsers();
   }, []);
 
   // ================= LOAD DATA =================
@@ -289,6 +364,7 @@ export default function Jurnal() {
             created_at,
             updated_at,
             user_id,
+            created_by,
             entity_id,
             source_table,
             source_id
@@ -330,7 +406,15 @@ export default function Jurnal() {
         }
 
         if (filterBy === "user_id") {
-          query = query.ilike("user_id", `%${escapedKeyword}%`);
+          const matchingUserIds = getMatchingUserIds(keyword);
+          if (matchingUserIds.length > 0) {
+            const safeOrKeyword = escapedKeyword.replace(/,/g, " ");
+            query = query.or(
+              `user_id.ilike.%${safeOrKeyword}%,user_id.in.(${matchingUserIds.join(",")})`,
+            );
+          } else {
+            query = query.ilike("user_id", `%${escapedKeyword}%`);
+          }
         }
       }
 
@@ -417,7 +501,15 @@ export default function Jurnal() {
     } finally {
       setLoading(false);
     }
-  }, [selectedEntity, page, pageSize, searchKeyword, filterBy, range]);
+  }, [
+    selectedEntity,
+    page,
+    pageSize,
+    searchKeyword,
+    filterBy,
+    range,
+    getMatchingUserIds,
+  ]);
 
   // ================= FETCH SEMUA DATA UNTUK EXPORT / PRINT =================
   const fetchAllFilteredJournals = async (): Promise<
@@ -456,6 +548,7 @@ export default function Jurnal() {
             description,
             updated_at,
             user_id,
+            created_by,
             entity_id
           `,
         )
@@ -490,7 +583,15 @@ export default function Jurnal() {
         }
 
         if (filterBy === "user_id") {
-          query = query.ilike("user_id", `%${escapedKeyword}%`);
+          const matchingUserIds = getMatchingUserIds(keyword);
+          if (matchingUserIds.length > 0) {
+            const safeOrKeyword = escapedKeyword.replace(/,/g, " ");
+            query = query.or(
+              `user_id.ilike.%${safeOrKeyword}%,user_id.in.(${matchingUserIds.join(",")})`,
+            );
+          } else {
+            query = query.ilike("user_id", `%${escapedKeyword}%`);
+          }
         }
       }
 
@@ -552,7 +653,7 @@ export default function Jurnal() {
           debit: "",
           credit: "",
 
-          user_id: journal.user_id ?? "",
+          user_id: resolveUserName(journal.user_id, journal.created_by),
 
           updated_at: formatUpdatedAt(
             journal.updated_at,
@@ -1097,7 +1198,7 @@ function journalDifference() {
             format: (value) => formatNumber(Number(value ?? 0)),
           },
           {
-            label: "User ID",
+            label: "User",
             key: "user_id",
           },
           {
@@ -1165,7 +1266,7 @@ function journalDifference() {
             format: (value) => formatNumber(Number(value ?? 0)),
           },
           {
-            label: "User ID",
+            label: "User",
             key: "user_id",
           },
           {
@@ -1431,7 +1532,9 @@ function journalDifference() {
                     <td className="border p-2"></td>
                     <td className="border p-2"></td>
 
-                    <td className="border p-2 align-top">{row.user_id}</td>
+                    <td className="border p-2 align-top">
+                      {resolveUserName(row.user_id, row.created_by)}
+                    </td>
 
                     <td className="tengah p-2 border whitespace-nowrap">
                       {formatUpdatedAt(row.updated_at)}

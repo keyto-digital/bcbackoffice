@@ -78,6 +78,13 @@ type ReceivingRecord = {
 
   grand_total: number;
   status: "DRAFT" | "POSTED" | "CANCELLED";
+
+  created_by?: string | null;
+  updated_by?: string | null;
+  posted_by?: string | null;
+  created_by_user_id?: string | null;
+  updated_by_user_id?: string | null;
+  posted_by_user_id?: string | null;
 };
 
 type ReceivingRecordDetailRow = {
@@ -150,6 +157,7 @@ export default function ReceivingPage() {
   const [draftPurchaseOrderIds, setDraftPurchaseOrderIds] = useState<Set<string>>(new Set());
   const [stores, setStores] = useState<Store[]>([]);
   const [methods, setMethods] = useState<SettlementMethod[]>([]);
+  const [userNameMap, setUserNameMap] = useState<Record<string, string>>({});
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -325,8 +333,14 @@ export default function ReceivingPage() {
       );
     }
 
-    const [recordResult, poResult, storeResult, methodResult, draftPoResult] =
-      await Promise.all([
+    const [
+      recordResult,
+      poResult,
+      storeResult,
+      methodResult,
+      draftPoResult,
+      customUserResult,
+    ] = await Promise.all([
         recordQuery.range(from, to),
 
         supabase
@@ -373,6 +387,8 @@ export default function ReceivingPage() {
           .select("purchase_order_id")
           .eq("status", "DRAFT")
           .not("purchase_order_id", "is", null),
+
+        supabase.from("custom_users").select("id, user_id, name"),
       ]);
 
     if (recordResult.error) {
@@ -412,6 +428,21 @@ export default function ReceivingPage() {
     setPurchaseOrders((poResult.data ?? []) as unknown as PurchaseOrder[]);
     setStores((storeResult.data ?? []) as Store[]);
     setMethods((methodResult.data ?? []) as SettlementMethod[]);
+
+    if (!customUserResult.error && customUserResult.data) {
+      const nextUserMap: Record<string, string> = {};
+      for (const row of customUserResult.data as Array<{
+        id: string | null;
+        user_id: string | null;
+        name: string | null;
+      }>) {
+        const displayName = row.name?.trim();
+        if (!displayName) continue;
+        if (row.id) nextUserMap[String(row.id).trim()] = displayName;
+        if (row.user_id) nextUserMap[String(row.user_id).trim()] = displayName;
+      }
+      setUserNameMap(nextUserMap);
+    }
 
     setLoading(false);
   };
@@ -906,6 +937,8 @@ export default function ReceivingPage() {
     setSaving(true);
     setError(null);
 
+    const customUserId = getCustomUserId();
+
     const { data, error: saveError } = editingId
       ? await supabase.rpc("update_receiving_record_draft", {
           p_receiving_record_id: editingId,
@@ -919,6 +952,7 @@ export default function ReceivingPage() {
           p_supplier_invoice_number: supplierInvoiceNumber.trim() || null,
 
           p_supplier_invoice_date: supplierInvoiceDate || null,
+          p_user_id: customUserId,
         })
       : await supabase.rpc("create_receiving_record_draft", {
           p_entity_id: selectedPo.entity_id,
@@ -932,6 +966,7 @@ export default function ReceivingPage() {
           p_supplier_invoice_number: supplierInvoiceNumber.trim() || null,
 
           p_supplier_invoice_date: supplierInvoiceDate || null,
+          p_user_id: customUserId,
         });
 
     setSaving(false);
@@ -989,10 +1024,13 @@ export default function ReceivingPage() {
     setSaving(true);
     setError(null);
 
+    const customUserId = getCustomUserId();
+
     const { data, error: postError } = await supabase.rpc(
       "post_receiving_record",
       {
         p_receiving_record_id: record.id,
+        p_user_id: customUserId,
       },
     );
 
@@ -1037,6 +1075,21 @@ export default function ReceivingPage() {
     );
 
     await loadData();
+  };
+
+  const resolveReceivingUserName = (record: ReceivingRecord | null): string => {
+    if (!record) return "-";
+    const rawUserId = (
+      record.created_by_user_id ||
+      record.posted_by_user_id ||
+      record.updated_by_user_id ||
+      record.created_by ||
+      record.posted_by ||
+      ""
+    ).trim();
+
+    if (!rawUserId) return "-";
+    return userNameMap[rawUserId] || rawUserId;
   };
 
   const openDetailModal = async (record: ReceivingRecord) => {
@@ -2132,7 +2185,7 @@ export default function ReceivingPage() {
             </div>
 
             <div className="px-5 py-5">
-              <div className="mb-4 grid grid-cols-1 gap-3 rounded-lg bg-gray-50 p-4 md:grid-cols-4">
+              <div className="mb-4 grid grid-cols-1 gap-3 rounded-lg bg-gray-50 p-4 sm:grid-cols-2 md:grid-cols-5">
                 <div>
                   <div className="text-xs text-gray-500">No. Receiving</div>
                   <div className="mt-1 font-medium text-gray-900">
@@ -2158,6 +2211,13 @@ export default function ReceivingPage() {
                   <div className="text-xs text-gray-500">Store / Gudang</div>
                   <div className="mt-1 font-medium text-gray-900">
                     {detailRecord.store_name_snapshot}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-xs text-gray-500">Input Oleh</div>
+                  <div className="mt-1 font-medium text-gray-900">
+                    {resolveReceivingUserName(detailRecord)}
                   </div>
                 </div>
               </div>

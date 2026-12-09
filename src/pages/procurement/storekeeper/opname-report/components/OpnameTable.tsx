@@ -109,7 +109,7 @@ export default function OpnameTable({
                 : item?.account_name ?? "-"}
             </div>
             <div className="border-r border-b p-3 text-center">
-              {doc.created_by ?? "-"}
+              {doc.created_by_name ?? doc.created_by ?? "-"}
             </div>
             <div className="border-r border-b p-3 whitespace-nowrap">
               {getWIBTimestampFromUTC(doc.created_at)}
