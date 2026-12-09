@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { ExternalLink, X } from "lucide-react";
+import { ExternalLink, Pencil, Plus, Trash2, X } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import Pagination from "@/components/common/Pagination";
 import {
@@ -9,7 +9,7 @@ import {
   formatReportDisplayDate,
 } from "@/utils/exportReport";
 import { printReport } from "@/utils/printReport";
-import { getCustomUser } from "@/lib/authUser";
+import { getCustomUser, getCustomUserId } from "@/lib/authUser";
 import { formatDateIndonesia } from "@/pages/procurement/utils/date";
 import SearchableSelect from "@/components/common/SearchableSelect";
 import OpnameDetailModal from "@/pages/procurement/storekeeper/opname-report/components/OpnameDetailModal";
@@ -50,7 +50,20 @@ type Journal = {
   entity_id: string | null;
   user_id?: string | null;
   created_by?: string | null;
+  source_table?: string | null;
+  source_id?: string | null;
   journal_details: JournalDetail[];
+};
+
+type EditJournalRow = {
+  rowKey: string;
+  account_id: string;
+  accountFallbackLabel?: string;
+  desc: string;
+  debit: number;
+  credit: number;
+  debitInput: string;
+  creditInput: string;
 };
 
 type LedgerEntry = {
@@ -78,6 +91,35 @@ const OPENING_FETCH_SIZE = 1000;
 const isValidDateParam = (value: string | null): value is string =>
   Boolean(value && /^\d{4}-\d{2}-\d{2}$/.test(value));
 
+function normalizeDecimalInput(value: string): string {
+  let cleaned = value.replace(/\s/g, "").replace(/[^0-9.,]/g, "");
+  cleaned = cleaned.replace(",", ".");
+
+  const parts = cleaned.split(".");
+  if (parts.length > 2) {
+    cleaned = `${parts[0]}.${parts.slice(1).join("")}`;
+  }
+
+  if (cleaned.includes(".")) {
+    const [integerPart, decimalPart = ""] = cleaned.split(".");
+    cleaned = `${integerPart}.${decimalPart.slice(0, 2)}`;
+  }
+
+  return cleaned;
+}
+
+function parseDecimal(value: string): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function formatJournalTotal(value: number): string {
+  return value.toLocaleString("id-ID", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
 export default function GeneralLedgerPage() {
   const [searchParams] = useSearchParams();
   const urlAccountId = searchParams.get("accountId")?.trim() ?? "";
@@ -96,6 +138,28 @@ export default function GeneralLedgerPage() {
   const [opnameDetailDoc, setOpnameDetailDoc] =
     useState<OpnameDocument | null>(null);
   const [opnameDetailLoading, setOpnameDetailLoading] = useState(false);
+
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [showEditModal, setShowEditModal] = useState(false);
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editTanggal, setEditTanggal] = useState("");
+  const [editReference, setEditReference] = useState("");
+  const [editEntityId, setEditEntityId] = useState<string | null>(null);
+  const [editRows, setEditRows] = useState<EditJournalRow[]>([]);
+
+  const canEditManualJournal = useMemo(() => {
+    const currentUser = getCustomUser();
+    const accessList = Array.isArray(currentUser?.access)
+      ? currentUser.access
+      : [];
+    const normalizedSet = new Set(
+      accessList.map((item) => String(item ?? "").toLowerCase().trim()),
+    );
+    return (
+      normalizedSet.has("accounting -> jurnal") || normalizedSet.has("jurnal")
+    );
+  }, []);
 
   const [selectedAccountId, setSelectedAccountId] = useState(urlAccountId);
   const [selectedEntityId, setSelectedEntityId] = useState(urlEntityId);
@@ -280,6 +344,7 @@ export default function GeneralLedgerPage() {
     endDate,
     accounts,
     masterLoading,
+    refreshTick,
   ]);
 
   /*
@@ -386,6 +451,7 @@ export default function GeneralLedgerPage() {
     page,
     pageSize,
     masterLoading,
+    refreshTick,
   ]);
 
   /*
@@ -549,6 +615,7 @@ export default function GeneralLedgerPage() {
     pageSize,
     openingBalance,
     accounts,
+    refreshTick,
   ]);
 
   const ledger = useMemo(() => {
@@ -742,7 +809,9 @@ export default function GeneralLedgerPage() {
           description,
           entity_id,
           user_id,
-          created_by
+          created_by,
+          source_table,
+          source_id
         `)
         .eq("id", journalId)
         .single();
@@ -787,6 +856,8 @@ export default function GeneralLedgerPage() {
         entity_id: journal.entity_id,
         user_id: journal.user_id,
         created_by: journal.created_by,
+        source_table: journal.source_table,
+        source_id: journal.source_id,
         journal_details: normalizedDetails,
       });
 
@@ -826,9 +897,312 @@ export default function GeneralLedgerPage() {
   };
 
   const handleCloseJournalDetail = () => {
+    if (editSaving) return;
+    setShowEditModal(false);
+    setEditError(null);
     setDetailJournal(null);
     setDetailUserName("");
     setDetailError(null);
+  };
+
+  const isManualJournalDetail = Boolean(
+    detailJournal &&
+      !detailJournal.source_table &&
+      !detailJournal.source_id,
+  );
+
+  const editAccountOptions = useMemo(() => {
+    const baseOptions = accounts.map((acc) => ({
+      value: acc.id,
+      label: `${acc.code} - ${acc.name}`,
+      searchText: `${acc.code} ${acc.name}`,
+    }));
+    const existingIds = new Set(baseOptions.map((opt) => opt.value));
+
+    for (const row of editRows) {
+      if (
+        row.account_id &&
+        row.accountFallbackLabel &&
+        !existingIds.has(row.account_id)
+      ) {
+        existingIds.add(row.account_id);
+        baseOptions.push({
+          value: row.account_id,
+          label: row.accountFallbackLabel,
+          searchText: row.accountFallbackLabel,
+        });
+      }
+    }
+
+    return baseOptions;
+  }, [accounts, editRows]);
+
+  const handleOpenEditManualJournal = () => {
+    if (!detailJournal || !isManualJournalDetail) return;
+
+    setEditError(null);
+    setEditTanggal(detailJournal.tanggal || "");
+    setEditReference(detailJournal.reference ?? "");
+    setEditEntityId(detailJournal.entity_id ?? null);
+
+    const initialRows: EditJournalRow[] = (
+      detailJournal.journal_details ?? []
+    ).map((detail, idx) => {
+      const debitVal = Number(detail.debit ?? 0);
+      const creditVal = Number(detail.credit ?? 0);
+      const fallbackLabel = detail.account
+        ? `${detail.account.code} - ${detail.account.name}`
+        : undefined;
+
+      return {
+        rowKey: `${detail.id || idx}-${Date.now()}`,
+        account_id: detail.account_id ?? "",
+        accountFallbackLabel: fallbackLabel,
+        desc: detail.description ?? "",
+        debit: debitVal,
+        credit: creditVal,
+        debitInput: debitVal > 0 ? debitVal.toFixed(2) : "",
+        creditInput: creditVal > 0 ? creditVal.toFixed(2) : "",
+      };
+    });
+
+    while (initialRows.length < 2) {
+      initialRows.push({
+        rowKey: `new-${initialRows.length}-${Date.now()}`,
+        account_id: "",
+        desc: "",
+        debit: 0,
+        credit: 0,
+        debitInput: "",
+        creditInput: "",
+      });
+    }
+
+    setEditRows(initialRows);
+    setShowEditModal(true);
+  };
+
+  const handleCloseEditModal = () => {
+    if (editSaving) return;
+    setShowEditModal(false);
+    setEditError(null);
+  };
+
+  const handleUpdateEditRow = (
+    index: number,
+    field: "account_id" | "desc" | "debit" | "credit",
+    rawValue: string,
+  ) => {
+    setEditRows((prev) =>
+      prev.map((row, i) => {
+        if (i !== index) return row;
+
+        if (field === "debit") {
+          const normalized = normalizeDecimalInput(rawValue);
+          return {
+            ...row,
+            debitInput: normalized,
+            debit: parseDecimal(normalized),
+            credit: 0,
+            creditInput: "",
+          };
+        }
+
+        if (field === "credit") {
+          const normalized = normalizeDecimalInput(rawValue);
+          return {
+            ...row,
+            creditInput: normalized,
+            credit: parseDecimal(normalized),
+            debit: 0,
+            debitInput: "",
+          };
+        }
+
+        if (field === "account_id") {
+          return { ...row, account_id: rawValue };
+        }
+
+        return { ...row, desc: rawValue };
+      }),
+    );
+  };
+
+  const handleFormatEditRowAmount = (
+    index: number,
+    field: "debit" | "credit",
+  ) => {
+    setEditRows((prev) =>
+      prev.map((row, i) => {
+        if (i !== index) return row;
+        if (field === "debit" && row.debit > 0) {
+          return { ...row, debitInput: Number(row.debit).toFixed(2) };
+        }
+        if (field === "credit" && row.credit > 0) {
+          return { ...row, creditInput: Number(row.credit).toFixed(2) };
+        }
+        return row;
+      }),
+    );
+  };
+
+  const editTotalDebit = useMemo(
+    () => editRows.reduce((sum, r) => sum + Number(r.debit || 0), 0),
+    [editRows],
+  );
+
+  const editTotalCredit = useMemo(
+    () => editRows.reduce((sum, r) => sum + Number(r.credit || 0), 0),
+    [editRows],
+  );
+
+  const editDifference = useMemo(
+    () => Number((editTotalDebit - editTotalCredit).toFixed(2)),
+    [editTotalDebit, editTotalCredit],
+  );
+
+  const handleSaveManualJournal = async () => {
+    if (!detailJournal || !isManualJournalDetail) {
+      setEditError("Jurnal otomatis harus diedit dari transaksi sumbernya.");
+      return;
+    }
+
+    if (!editTanggal) {
+      setEditError("Tanggal wajib diisi.");
+      return;
+    }
+
+    if (!editReference.trim()) {
+      setEditError("No. Referensi wajib diisi.");
+      return;
+    }
+
+    if (editRows.length < 2) {
+      setEditError("Minimal harus ada 2 baris jurnal.");
+      return;
+    }
+
+    for (let index = 0; index < editRows.length; index++) {
+      const row = editRows[index];
+      if (!row.account_id) {
+        setEditError(`Baris ke-${index + 1}: Akun belum dipilih.`);
+        return;
+      }
+      if (!row.desc || row.desc.trim() === "") {
+        setEditError(`Baris ke-${index + 1}: Keterangan wajib diisi.`);
+        return;
+      }
+      if ((!row.debit && !row.credit) || (row.debit > 0 && row.credit > 0)) {
+        setEditError(`Baris ke-${index + 1}: Isi debit atau kredit saja.`);
+        return;
+      }
+    }
+
+    const debitTotal = Number(editTotalDebit.toFixed(2));
+    const creditTotal = Number(editTotalCredit.toFixed(2));
+
+    if (debitTotal <= 0 || creditTotal <= 0) {
+      setEditError("Total Debit dan Kredit harus lebih dari nol.");
+      return;
+    }
+
+    if (debitTotal !== creditTotal) {
+      setEditError("Debit dan Kredit harus sama (balance).");
+      return;
+    }
+
+    const userId = getCustomUserId();
+    if (!userId) {
+      setEditError(
+        "User login tidak ditemukan. Silakan logout lalu login kembali.",
+      );
+      return;
+    }
+
+    setEditSaving(true);
+    setEditError(null);
+
+    const targetJournalId = detailJournal.id;
+    const backupDetails = detailJournal.journal_details.map((d) => ({
+      journal_id: targetJournalId,
+      account_id: d.account_id ?? null,
+      debit: Number(d.debit ?? 0),
+      credit: Number(d.credit ?? 0),
+      description: d.description ?? "",
+    }));
+
+    try {
+      const { data: updatedRows, error: updateError } = await supabase
+        .from("journals")
+        .update({
+          tanggal: editTanggal,
+          waktu: new Date().toISOString(),
+          reference: editReference.trim(),
+          user_id: userId,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", targetJournalId)
+        .is("source_table", null)
+        .is("source_id", null)
+        .select("id");
+
+      if (updateError) {
+        throw updateError;
+      }
+
+      if (!updatedRows || updatedRows.length === 0) {
+        throw new Error(
+          "Jurnal ini tidak dapat diedit karena bukan jurnal manual.",
+        );
+      }
+
+      const { error: deleteDetailError } = await supabase
+        .from("journal_details")
+        .delete()
+        .eq("journal_id", targetJournalId);
+
+      if (deleteDetailError) {
+        throw deleteDetailError;
+      }
+
+      const nextDetails = editRows.map((row) => ({
+        journal_id: targetJournalId,
+        account_id: row.account_id,
+        debit: Number(row.debit || 0),
+        credit: Number(row.credit || 0),
+        description: row.desc.trim(),
+      }));
+
+      const { error: insertDetailError } = await supabase
+        .from("journal_details")
+        .insert(nextDetails);
+
+      if (insertDetailError) {
+        if (backupDetails.length > 0) {
+          await supabase.from("journal_details").insert(backupDetails);
+        }
+        throw insertDetailError;
+      }
+
+      setShowEditModal(false);
+      setRefreshTick((prev) => prev + 1);
+      await handleOpenJournalDetail(targetJournalId);
+    } catch (err) {
+      console.error("Gagal menyimpan perubahan jurnal:", err);
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : err &&
+              typeof err === "object" &&
+              "message" in err &&
+              typeof (err as { message?: unknown }).message === "string"
+            ? ((err as { message: string }).message ||
+                "Gagal menyimpan perubahan jurnal.")
+            : "Gagal menyimpan perubahan jurnal.";
+      setEditError(message);
+    } finally {
+      setEditSaving(false);
+    }
   };
 
   const handleOpenOpnameFromReference = async (reference: string) => {
@@ -1400,13 +1774,273 @@ export default function GeneralLedgerPage() {
               </div>
             )}
 
-            <div className="flex justify-end border-t bg-gray-50 px-5 py-3">
+            <div className="flex items-center justify-end gap-2 border-t bg-gray-50 px-5 py-3">
+              {!detailLoading &&
+                !detailError &&
+                isManualJournalDetail &&
+                canEditManualJournal && (
+                  <button
+                    type="button"
+                    onClick={handleOpenEditManualJournal}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+                  >
+                    <Pencil size={15} />
+                    <span>Edit Jurnal</span>
+                  </button>
+                )}
               <button
                 type="button"
                 onClick={handleCloseJournalDetail}
                 className="rounded-md bg-gray-700 px-4 py-2 text-sm font-medium text-white hover:bg-gray-800"
               >
                 Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showEditModal && detailJournal && isManualJournalDetail && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-black/50 p-4"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) handleCloseEditModal();
+          }}
+        >
+          <div className="my-auto flex max-h-[calc(100vh-2rem)] w-full max-w-4xl flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b bg-gray-50 px-6 py-4">
+              <div>
+                <h2 className="text-lg font-semibold text-gray-900">
+                  Edit Jurnal
+                </h2>
+                <p className="text-xs text-gray-500">
+                  Perubahan jurnal manual akan langsung memperbarui Buku Besar
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseEditModal}
+                disabled={editSaving}
+                className="rounded-md p-1.5 text-gray-500 hover:bg-gray-200 hover:text-gray-800 disabled:opacity-50"
+                aria-label="Tutup edit jurnal"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-6 py-4">
+              {editError && (
+                <div className="mb-4 rounded-md border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700">
+                  {editError}
+                </div>
+              )}
+
+              <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-gray-600">
+                    Tanggal
+                  </label>
+                  <input
+                    type="date"
+                    value={editTanggal}
+                    onChange={(e) => setEditTanggal(e.target.value)}
+                    disabled={editSaving}
+                    className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-gray-600">
+                    No. Referensi
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="No Referensi"
+                    value={editReference}
+                    onChange={(e) => setEditReference(e.target.value)}
+                    disabled={editSaving}
+                    className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-gray-600">
+                    Cabang Posting
+                  </label>
+                  <input
+                    type="text"
+                    readOnly
+                    disabled
+                    value={
+                      (() => {
+                        const matched = entities.find(
+                          (ent) => ent.id === editEntityId,
+                        );
+                        return matched
+                          ? `${matched.kode} - ${matched.nama}`
+                          : "-";
+                      })()
+                    }
+                    className="w-full rounded-md border border-gray-200 bg-gray-100 px-3 py-2 text-sm text-gray-600"
+                  />
+                </div>
+              </div>
+
+              <div className="mb-1.5 hidden grid-cols-[36px_minmax(170px,0.9fr)_minmax(240px,1.4fr)_135px_135px] gap-2 px-2.5 text-xs font-medium text-gray-500 md:grid">
+                <div />
+                <div>Keterangan</div>
+                <div>Akun COA</div>
+                <div className="text-right">Debit</div>
+                <div className="text-right">Kredit</div>
+              </div>
+
+              <div className="max-h-[46vh] space-y-2 overflow-y-auto pr-1">
+                {editRows.map((row, idx) => (
+                  <div
+                    key={row.rowKey}
+                    className="grid grid-cols-1 items-center gap-2 rounded-lg border border-gray-200 bg-gray-50/50 p-2.5 md:grid-cols-[36px_minmax(170px,0.9fr)_minmax(240px,1.4fr)_135px_135px]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (editRows.length <= 2 || editSaving) return;
+                        setEditRows((prev) =>
+                          prev.filter((_, itemIdx) => itemIdx !== idx),
+                        );
+                      }}
+                      disabled={editRows.length <= 2 || editSaving}
+                      title={
+                        editRows.length <= 2
+                          ? "Minimal harus ada 2 baris jurnal"
+                          : "Hapus baris"
+                      }
+                      className="inline-flex h-9 w-9 items-center justify-center rounded-md p-0 text-red-500 hover:bg-red-50 hover:text-red-700 disabled:cursor-not-allowed disabled:opacity-30"
+                    >
+                      <Trash2 size={16} />
+                    </button>
+
+                    <input
+                      type="text"
+                      placeholder="Keterangan"
+                      value={row.desc}
+                      disabled={editSaving}
+                      onChange={(e) =>
+                        handleUpdateEditRow(idx, "desc", e.target.value)
+                      }
+                      className="min-h-[44px] w-full rounded border border-gray-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
+                    />
+
+                    <div>
+                      <SearchableSelect
+                        value={row.account_id}
+                        options={editAccountOptions}
+                        placeholder="-- PILIH AKUN --"
+                        clearLabel="-- PILIH AKUN --"
+                        emptyMessage="Akun tidak ditemukan."
+                        disabled={editSaving}
+                        onChange={(nextAccountId) =>
+                          handleUpdateEditRow(idx, "account_id", nextAccountId)
+                        }
+                      />
+                    </div>
+
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="Debit"
+                      value={row.debitInput}
+                      disabled={editSaving}
+                      onChange={(e) =>
+                        handleUpdateEditRow(idx, "debit", e.target.value)
+                      }
+                      onBlur={() => handleFormatEditRowAmount(idx, "debit")}
+                      className="min-h-[44px] w-full rounded border border-gray-300 bg-white px-3 py-2 text-right text-sm focus:border-blue-500 focus:outline-none"
+                    />
+
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="Kredit"
+                      value={row.creditInput}
+                      disabled={editSaving}
+                      onChange={(e) =>
+                        handleUpdateEditRow(idx, "credit", e.target.value)
+                      }
+                      onBlur={() => handleFormatEditRowAmount(idx, "credit")}
+                      className="min-h-[44px] w-full rounded border border-gray-300 bg-white px-3 py-2 text-right text-sm focus:border-blue-500 focus:outline-none"
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                disabled={editSaving}
+                onClick={() =>
+                  setEditRows((prev) => [
+                    ...prev,
+                    {
+                      rowKey: `new-${prev.length}-${Date.now()}`,
+                      account_id: "",
+                      desc: "",
+                      debit: 0,
+                      credit: 0,
+                      debitInput: "",
+                      creditInput: "",
+                    },
+                  ])
+                }
+                className="mt-3 inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                <Plus size={15} />
+                <span>Tambah Baris</span>
+              </button>
+
+              <div className="mt-4 border-t pt-3 text-sm">
+                <div className="flex flex-wrap items-center gap-x-6 gap-y-1 font-semibold">
+                  <span>
+                    Total Debit: {formatJournalTotal(editTotalDebit)}
+                  </span>
+                  <span>
+                    Total Kredit: {formatJournalTotal(editTotalCredit)}
+                  </span>
+                  <span
+                    className={
+                      editDifference === 0 ? "text-green-600" : "text-red-600"
+                    }
+                  >
+                    Selisih: {formatJournalTotal(Math.abs(editDifference))}
+                  </span>
+                </div>
+
+                {editDifference !== 0 ? (
+                  <div className="mt-1 font-medium text-red-600">
+                    Debit dan Kredit belum balance.
+                  </div>
+                ) : (
+                  <div className="mt-1 font-medium text-green-600">
+                    Jurnal balance.
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t bg-gray-50 px-6 py-3">
+              <button
+                type="button"
+                onClick={handleCloseEditModal}
+                disabled={editSaving}
+                className="rounded-md bg-gray-500 px-4 py-2 text-sm font-medium text-white hover:bg-gray-600 disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSaveManualJournal()}
+                disabled={editSaving}
+                className="rounded-md bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700 disabled:cursor-wait disabled:opacity-60"
+              >
+                {editSaving ? "Menyimpan..." : "Simpan"}
               </button>
             </div>
           </div>
