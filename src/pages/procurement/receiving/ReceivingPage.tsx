@@ -3,7 +3,11 @@ import * as XLSX from "xlsx";
 import { saveAs } from "file-saver";
 import { hasAccess } from "@/lib/hasAccess";
 import { supabase } from "@/lib/supabaseClient";
-import { getCustomAuthToken, getCustomUserId } from "@/lib/authUser";
+import {
+  getCustomAuthToken,
+  getCustomUser,
+  getCustomUserId,
+} from "@/lib/authUser";
 import { usePagination } from "@/lib/pagination/usePagination";
 import { formatDateIndonesia } from "@/pages/procurement/utils/date";
 import { createPaginationMeta } from "@/lib/pagination/types";
@@ -19,6 +23,9 @@ type PoDetail = {
   quantity_ordered: number;
   quantity_received: number;
   unit_price: number;
+  discount_amount: number;
+  tax_amount: number;
+  line_total: number;
 };
 
 type PurchaseOrder = {
@@ -136,6 +143,46 @@ function rupiahDecimal(value: number) {
   }).format(Number(value || 0));
 }
 
+function escapeHtml(value: string | null | undefined) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+// Harga Aktual Receiving = harga NETTO PO per unit, yaitu
+// (qty PO x harga PO - diskon PO + pajak PO) / qty PO.
+// Diskon/pajak di PO adalah nominal total per baris, jadi dibagi
+// quantity_ordered agar receiving sebagian (partial) tetap proporsional.
+// Contoh: PO 1 x Rp195.000 diskon Rp7.000 -> Harga Aktual Rp188.000.
+function netPoUnitCost(detail: PoDetail): number {
+  const quantityOrdered = Number(detail.quantity_ordered || 0);
+
+  if (quantityOrdered <= 0) {
+    return Number(detail.unit_price || 0);
+  }
+
+  const lineTotal =
+    Number(detail.line_total || 0) > 0
+      ? Number(detail.line_total)
+      : quantityOrdered * Number(detail.unit_price || 0) -
+        Number(detail.discount_amount || 0) +
+        Number(detail.tax_amount || 0);
+
+  return Math.round((lineTotal / quantityOrdered) * 100) / 100;
+}
+
+// Tanggal posting untuk ditampilkan. Receiving bisa dibuat/draft pada
+// tanggal berbeda dari tanggal post-nya, jadi kedua tanggal harus
+// selalu ditampilkan berlabel agar tidak miss informasi.
+function formatPostedDate(record: ReceivingRecord): string {
+  return record.posted_at
+    ? formatDateIndonesia(new Date(record.posted_at))
+    : "";
+}
+
 function getLineNumber(value: string | number): number {
   const text = String(value ?? "").trim();
 
@@ -161,6 +208,7 @@ export default function ReceivingPage() {
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [printingList, setPrintingList] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [isReopenedDraft, setIsReopenedDraft] = useState(false);
   const [reopenedReceivingIds, setReopenedReceivingIds] = useState<Set<string>>(
@@ -361,7 +409,10 @@ export default function ReceivingPage() {
             unit_code_snapshot,
             quantity_ordered,
             quantity_received,
-            unit_price
+            unit_price,
+            discount_amount,
+            tax_amount,
+            line_total
           )
         `,
           )
@@ -598,10 +649,10 @@ export default function ReceivingPage() {
         .map((detail) => ({
           purchase_order_detail_id: detail.id,
           quantity_received: "",
+          // Harga Aktual mengikuti harga netto PO (sudah termasuk
+          // diskon/pajak PO per unit), bukan harga kotor PO.
           unit_cost:
-            Number(detail.unit_price || 0) > 0
-              ? String(detail.unit_price)
-              : "",
+            netPoUnitCost(detail) > 0 ? String(netPoUnitCost(detail)) : "",
           discount_amount: 0,
           tax_amount: 0,
           notes: "",
@@ -681,7 +732,10 @@ export default function ReceivingPage() {
           unit_code_snapshot,
           quantity_ordered,
           quantity_received,
-          unit_price
+          unit_price,
+          discount_amount,
+          tax_amount,
+          line_total
         )
       `,
       )
@@ -723,23 +777,60 @@ export default function ReceivingPage() {
     );
 
     // detail barang
+    // Draft biasa: Harga Aktual dihitung ulang dari harga netto PO,
+    // agar draft lama yang terlanjur memakai harga kotor PO (diskon PO
+    // tidak ikut) terkoreksi saat dibuka dan disimpan kembali.
+    // Draft hasil Reopen: harga koreksi yang tersimpan dipertahankan,
+    // KECUALI bila harga tersimpan persis sama dengan harga kotor PO
+    // padahal PO berdiskon/berpajak dan diskon/pajak receiving nol —
+    // itu sisa bug lama (diskon PO tidak ikut), jadi diganti harga
+    // netto PO. Koreksi manual yang nilainya berbeda tetap utuh.
+    const isReopened = reopenedReceivingIds.has(record.id);
+    const editPoDetails =
+      (editPo as unknown as PurchaseOrder).purchase_order_details ?? [];
+
     setLines(
       ((data.receiving_record_details ?? []) as ReceivingRecordDetailRow[]).map(
-        (item) => ({
-          purchase_order_detail_id: item.purchase_order_detail_id,
-          quantity_received:
-            Number(item.quantity_received || 0) > 0
-              ? String(item.quantity_received)
-              : "",
+        (item) => {
+          const poDetail = editPoDetails.find(
+            (detail) => detail.id === item.purchase_order_detail_id,
+          );
+          const netUnitCost = poDetail ? netPoUnitCost(poDetail) : 0;
+          const storedUnitCost = Number(item.unit_cost || 0);
+          const grossPoUnitPrice = poDetail
+            ? Number(poDetail.unit_price || 0)
+            : 0;
+          const isLegacyGrossPrice =
+            poDetail !== undefined &&
+            Math.abs(storedUnitCost - grossPoUnitPrice) < 0.01 &&
+            Math.abs(netUnitCost - grossPoUnitPrice) > 0.01 &&
+            Number(item.discount_amount ?? 0) === 0 &&
+            Number(item.tax_amount ?? 0) === 0;
+          const keepStoredPrice = isReopened && !isLegacyGrossPrice;
 
-          unit_cost:
-            Number(item.unit_cost || 0) > 0
-              ? String(item.unit_cost)
-              : "",
-          discount_amount: Number(item.discount_amount ?? 0),
-          tax_amount: Number(item.tax_amount ?? 0),
-          notes: item.notes ?? "",
-        }),
+          return {
+            purchase_order_detail_id: item.purchase_order_detail_id,
+            quantity_received:
+              Number(item.quantity_received || 0) > 0
+                ? String(item.quantity_received)
+                : "",
+
+            unit_cost: keepStoredPrice
+              ? storedUnitCost > 0
+                ? String(item.unit_cost)
+                : ""
+              : netUnitCost > 0
+                ? String(netUnitCost)
+                : storedUnitCost > 0
+                  ? String(item.unit_cost)
+                  : "",
+            discount_amount: keepStoredPrice
+              ? Number(item.discount_amount ?? 0)
+              : 0,
+            tax_amount: keepStoredPrice ? Number(item.tax_amount ?? 0) : 0,
+            notes: item.notes ?? "",
+          };
+        },
       ),
     );
 
@@ -956,7 +1047,9 @@ export default function ReceivingPage() {
         })
       : await supabase.rpc("create_receiving_record_draft", {
           p_entity_id: selectedPo.entity_id,
-          p_receiving_date: receivingDate,
+          // Tanggal Receiving baru selalu tanggal berjalan (readonly di form),
+          // tidak bisa dimundurkan/dimajukan manual.
+          p_receiving_date: today(),
           p_purchase_order_id: selectedPo.id,
           p_store_id: storeId,
           p_notes: notes || null,
@@ -1390,7 +1483,8 @@ export default function ReceivingPage() {
       }
 
       const rows = exportRows.map((record) => ({
-        Tanggal: formatDateIndonesia(record.receiving_date),
+        "Tanggal Post": formatPostedDate(record) || "Belum posting",
+        "Tanggal Receiving": formatDateIndonesia(record.receiving_date),
         "Nomor Receiving": record.receiving_number,
         "Invoice Supplier": record.supplier_invoice_number,
         "Nomor PO": record.purchase_order_number_snapshot,
@@ -1405,6 +1499,7 @@ export default function ReceivingPage() {
 
       worksheet["!cols"] = [
         { wch: 16 },
+        { wch: 18 },
         { wch: 22 },
         { wch: 24 },
         { wch: 18 },
@@ -1434,6 +1529,247 @@ export default function ReceivingPage() {
       window.alert(
         err instanceof Error ? err.message : "Gagal export Receiving.",
       );
+    }
+  };
+
+  // Print Receiving List: hanya Receiving POSTED, berdasarkan tanggal
+  // posting (posted_at) sesuai filter Dari/Sampai Tanggal yang sedang
+  // dipilih. Draft yang belum diposting TIDAK masuk list; setelah
+  // diposting, receiving masuk list mengikuti tanggal post-nya,
+  // bukan tanggal input/receiving_date.
+  const printReceivingList = async () => {
+    setPrintingList(true);
+
+    try {
+      const printRows: ReceivingRecord[] = [];
+      const batchSize = 1000;
+      let offset = 0;
+
+      const keyword = search.trim();
+
+      while (true) {
+        let query = supabase
+          .from("receiving_records")
+          .select("*")
+          .eq("status", "POSTED")
+          .order("posted_at", { ascending: true })
+          .order("receiving_number", { ascending: true });
+
+        if (dateFrom) {
+          query = query.gte("posted_at", `${dateFrom}T00:00:00.000`);
+        }
+
+        if (dateTo) {
+          query = query.lte("posted_at", `${dateTo}T23:59:59.999`);
+        }
+
+        if (keyword) {
+          const safeKeyword = keyword
+            .replace(/[%_]/g, "\\$&")
+            .replace(/,/g, " ");
+
+          query = query.or(
+            [
+              `receiving_number.ilike.%${safeKeyword}%`,
+              `purchase_order_number_snapshot.ilike.%${safeKeyword}%`,
+              `supplier_name_snapshot.ilike.%${safeKeyword}%`,
+              `store_name_snapshot.ilike.%${safeKeyword}%`,
+              `supplier_invoice_number.ilike.%${safeKeyword}%`,
+            ].join(","),
+          );
+        }
+
+        const { data, error: printError } = await query.range(
+          offset,
+          offset + batchSize - 1,
+        );
+
+        if (printError) {
+          throw new Error(printError.message);
+        }
+
+        const batch = (data ?? []) as ReceivingRecord[];
+
+        printRows.push(...batch);
+
+        if (batch.length < batchSize) {
+          break;
+        }
+
+        offset += batchSize;
+      }
+
+      if (printRows.length === 0) {
+        window.alert(
+          "Tidak ada Receiving Posted pada periode posting tersebut.\n\n" +
+            "Draft yang belum diposting tidak masuk Receiving List. " +
+            "Setelah diposting, receiving masuk list mengikuti tanggal post-nya.",
+        );
+        return;
+      }
+
+      const printedByName =
+        getCustomUser()?.name ||
+        (getCustomUserId() ? userNameMap[getCustomUserId() as string] : "") ||
+        "-";
+
+      const grandTotal = printRows.reduce(
+        (total, record) => total + Number(record.grand_total || 0),
+        0,
+      );
+
+      const rows = printRows
+        .map(
+          (record, index) => `
+          <tr>
+            <td style="text-align:center">${index + 1}</td>
+            <td style="text-align:center;white-space:nowrap">${escapeHtml(
+              formatDateIndonesia(
+                record.posted_at ? new Date(record.posted_at) : null,
+              ),
+            )}</td>
+            <td style="white-space:nowrap">${escapeHtml(
+              record.receiving_number,
+            )}</td>
+            <td>${escapeHtml(record.supplier_invoice_number || "-")}${
+              record.supplier_invoice_date
+                ? `<div class="small">${escapeHtml(
+                    formatDateIndonesia(record.supplier_invoice_date),
+                  )}</div>`
+                : ""
+            }</td>
+            <td>${escapeHtml(record.purchase_order_number_snapshot)}<div class="small">${escapeHtml(
+              record.supplier_name_snapshot,
+            )}</div></td>
+            <td>${escapeHtml(record.store_name_snapshot)}</td>
+            <td style="text-align:right;white-space:nowrap">${escapeHtml(
+              rupiah(record.grand_total),
+            )}</td>
+          </tr>
+        `,
+        )
+        .join("");
+
+      const periodePosting = `${formatDateIndonesia(dateFrom) || "-"} s/d ${
+        formatDateIndonesia(dateTo) || "-"
+      }`;
+
+      const printWindow = window.open("", "_blank", "width=1100,height=800");
+
+      if (!printWindow) {
+        window.alert("Popup print diblokir browser.");
+        return;
+      }
+
+      printWindow.document.write(`
+      <!doctype html>
+      <html>
+        <head>
+          <title>Receiving List ${escapeHtml(periodePosting)}</title>
+          <style>
+            @page { size: A4 landscape; margin: 12mm; }
+            body { font-family: Arial, sans-serif; font-size: 12px; color: #111827; }
+            h1 { margin: 0; font-size: 22px; letter-spacing: 1px; }
+            .header {
+              display: flex;
+              justify-content: space-between;
+              align-items: flex-start;
+              border-bottom: 2px solid #111827;
+              padding-bottom: 12px;
+              margin-bottom: 14px;
+            }
+            .small { font-size: 10px; color: #6b7280; }
+            table { width: 100%; border-collapse: collapse; }
+            th, td { border: 1px solid #374151; padding: 6px 7px; vertical-align: top; }
+            th { background: #e5e7eb; text-align: left; }
+            tfoot td { background: #f3f4f6; font-weight: bold; }
+            .signatures {
+              display: flex;
+              justify-content: space-between;
+              margin-top: 42px;
+              page-break-inside: avoid;
+            }
+            .signature { width: 260px; text-align: center; }
+            .signature .space { height: 64px; }
+            .signature .name {
+              border-top: 1px solid #111827;
+              padding-top: 6px;
+              text-align: center;
+            }
+          </style>
+        </head>
+        <body>
+          <div class="header">
+            <div>
+              <h1>RECEIVING LIST</h1>
+              <div>Daftar Penerimaan Barang (Posted)</div>
+            </div>
+            <div>
+              <strong>Periode Posting:</strong> ${escapeHtml(periodePosting)}<br />
+              <strong>Jumlah Receiving:</strong> ${printRows.length}<br />
+              <strong>Dicetak:</strong> ${escapeHtml(
+                formatDateIndonesia(new Date()),
+              )}${
+                keyword
+                  ? `<br /><strong>Kata kunci:</strong> ${escapeHtml(keyword)}`
+                  : ""
+              }
+            </div>
+          </div>
+
+          <table>
+            <thead>
+              <tr>
+                <th style="text-align:center">No</th>
+                <th style="text-align:center">Tanggal Post</th>
+                <th>Nomor Receiving</th>
+                <th>Invoice Supplier</th>
+                <th>PO / Supplier</th>
+                <th>Store</th>
+                <th style="text-align:right">Total</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+            <tfoot>
+              <tr>
+                <td colspan="6" style="text-align:right">Grand Total</td>
+                <td style="text-align:right;white-space:nowrap">${escapeHtml(
+                  rupiah(grandTotal),
+                )}</td>
+              </tr>
+            </tfoot>
+          </table>
+
+          <div class="signatures">
+            <div class="signature">
+              <div>Printed by,</div>
+              <div class="space"></div>
+              <div class="name">( ${escapeHtml(printedByName)} )</div>
+            </div>
+            <div class="signature">
+              <div>Checked by,</div>
+              <div class="space"></div>
+              <div class="name">( Accounting )</div>
+            </div>
+          </div>
+
+          <script>
+            window.onload = () => {
+              window.print();
+              window.onafterprint = () => window.close();
+            };
+          </script>
+        </body>
+      </html>
+    `);
+
+      printWindow.document.close();
+    } catch (err) {
+      window.alert(
+        err instanceof Error ? err.message : "Gagal print Receiving List.",
+      );
+    } finally {
+      setPrintingList(false);
     }
   };
 
@@ -1498,12 +1834,36 @@ export default function ReceivingPage() {
               padding-bottom: 14px;
               margin-bottom: 18px;
             }
-            .info {
+            .header-info {
               display: grid;
-              grid-template-columns: 130px 1fr;
-              gap: 6px;
+              grid-template-columns: 125px 10px 1fr;
+              row-gap: 4px;
+              min-width: 300px;
+            }
+            .header-info .colon { text-align: center; }
+            .header-info .value { text-align: right; }
+            .info-header {
+              display: grid;
+              grid-template-columns: 1fr 300px;
+              column-gap: 40px;
+              align-items: start;
               margin-bottom: 16px;
             }
+            .info {
+              display: grid;
+              grid-template-columns: 140px 10px 1fr;
+              row-gap: 6px;
+            }
+            .info .colon { text-align: center; }
+            .info-right {
+              display: grid;
+              grid-template-columns: 105px 10px 1fr;
+              row-gap: 6px;
+              justify-self: end;
+              width: 300px;
+            }
+            .info-right .colon { text-align: center; }
+            .info-right .value { text-align: right; }
             table { width: 100%; border-collapse: collapse; }
             th, td { border: 1px solid #374151; padding: 7px; }
             th { background: #e5e7eb; }
@@ -1519,31 +1879,71 @@ export default function ReceivingPage() {
               <h1>RECEIVING REPORT</h1>
               <div>Laporan Penerimaan Barang</div>
             </div>
-            <div>
-              <strong>Tanggal:</strong> ${record.receiving_date}<br />
-              <strong>No. Receiving:</strong> ${record.receiving_number}<br />
-              <strong>Status:</strong> ${record.status}
+            <div class="header-info">
+              <strong>Tanggal Receiving</strong>
+              <span class="colon">:</span>
+              <span class="value">${escapeHtml(
+                formatDateIndonesia(record.receiving_date),
+              )}</span>
+
+              <strong>Tanggal Post</strong>
+              <span class="colon">:</span>
+              <span class="value">${escapeHtml(
+                formatPostedDate(record) || "Belum posting",
+              )}</span>
+
+              <strong>No. Receiving</strong>
+              <span class="colon">:</span>
+              <span class="value">${escapeHtml(record.receiving_number)}</span>
+
+              <strong>Status</strong>
+              <span class="colon">:</span>
+              <span class="value">${escapeHtml(record.status)}</span>
+
+              <strong>User Input</strong>
+              <span class="colon">:</span>
+              <span class="value">${escapeHtml(
+                resolveReceivingUserName(record),
+              )}</span>
             </div>
           </div>
 
-          <div class="info">
-            <strong>Purchase Order</strong>
-            <span>: ${record.purchase_order_number_snapshot}</span>
+          <div class="info-header">
+            <div class="info">
+              <strong>Purchase Order</strong>
+              <span class="colon">:</span>
+              <span>${escapeHtml(record.purchase_order_number_snapshot)}</span>
 
-            <strong>No. Invoice Supplier</strong>
-            <span>: ${record.supplier_invoice_number || "-"}</span>
+              <strong>No. Invoice Supplier</strong>
+              <span class="colon">:</span>
+              <span>${escapeHtml(record.supplier_invoice_number || "-")}</span>
 
-            <strong>Tanggal Invoice</strong>
-            <span>: ${formatDateIndonesia(record.supplier_invoice_date) || "-"}</span>
+              <strong>Tanggal Invoice</strong>
+              <span class="colon">:</span>
+              <span>${escapeHtml(
+                formatDateIndonesia(record.supplier_invoice_date) || "-",
+              )}</span>
+            </div>
 
-            <strong>Jatuh Tempo</strong>
-            <span>: ${formatDateIndonesia(record.supplier_due_date) || "-"}</span>
+            <div class="info-right">
+              <strong>Jatuh Tempo</strong>
+              <span class="colon">:</span>
+              <span class="value">${escapeHtml(
+                formatDateIndonesia(record.supplier_due_date) || "-",
+              )}</span>
 
-            <strong>Supplier</strong>
-            <span>: ${record.supplier_name_snapshot}</span>
+              <strong>Supplier</strong>
+              <span class="colon">:</span>
+              <span class="value">${escapeHtml(
+                record.supplier_name_snapshot,
+              )}</span>
 
-            <strong>Store / Gudang</strong>
-            <span>: ${record.store_name_snapshot}</span>
+              <strong>Store / Gudang</strong>
+              <span class="colon">:</span>
+              <span class="value">${escapeHtml(
+                record.store_name_snapshot,
+              )}</span>
+            </div>
           </div>
 
           <table>
@@ -1616,10 +2016,24 @@ export default function ReceivingPage() {
             </button>
           )}
 
+          {access.print && (
+            <button
+              type="button"
+              disabled={printingList}
+              onClick={printReceivingList}
+              className="rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {printingList ? "Menyiapkan Print..." : "Print Receiving List"}
+            </button>
+          )}
+
           {access.create && (
             <button
               type="button"
-              onClick={() => setShowForm(true)}
+              onClick={() => {
+                setReceivingDate(today());
+                setShowForm(true);
+              }}
               className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
             >
               + Buat Receiving
@@ -1668,9 +2082,15 @@ export default function ReceivingPage() {
               </label>
               <DateInput
                 value={receivingDate}
-                onChange={setReceivingDate}
+                onChange={() => undefined}
+                disabled
                 className="text-sm"
               />
+              <p className="mt-1 text-xs text-gray-500">
+                Otomatis mengikuti tanggal berjalan dan tidak dapat diubah.
+                Di Receiving List, receiving masuk mengikuti tanggal
+                posting-nya.
+              </p>
             </div>
 
             <div>
@@ -1907,6 +2327,23 @@ export default function ReceivingPage() {
                                 : "Harga tidak dapat dikoreksi pada Draft biasa."
                             }
                           />
+                          {poDetail &&
+                            (Number(poDetail.discount_amount || 0) > 0 ||
+                              Number(poDetail.tax_amount || 0) > 0) && (
+                              <div className="mt-1 text-xs text-gray-500">
+                                Netto PO: {rupiah(poDetail.unit_price)}
+                                {Number(poDetail.discount_amount || 0) > 0 &&
+                                  ` − diskon ${rupiah(
+                                    Number(poDetail.discount_amount) /
+                                      Number(poDetail.quantity_ordered || 1),
+                                  )}/unit`}
+                                {Number(poDetail.tax_amount || 0) > 0 &&
+                                  ` + pajak ${rupiah(
+                                    Number(poDetail.tax_amount) /
+                                      Number(poDetail.quantity_ordered || 1),
+                                  )}/unit`}
+                              </div>
+                            )}
                         </td>
 
                         <td className="px-3 py-3 text-right font-medium">
@@ -2169,8 +2606,9 @@ export default function ReceivingPage() {
                 </h2>
 
                 <p className="mt-1 text-sm text-gray-500">
-                  {detailRecord.receiving_number} ·{" "}
-                  {formatDateIndonesia(detailRecord.receiving_date)}
+                  {detailRecord.receiving_number} · Receiving{" "}
+                  {formatDateIndonesia(detailRecord.receiving_date)} · Post{" "}
+                  {formatPostedDate(detailRecord) || "belum posting"}
                 </p>
               </div>
 
@@ -2379,7 +2817,11 @@ export default function ReceivingPage() {
 
         <p className="mt-3 text-xs text-gray-500">
           Receiving Posted menggunakan tanggal Posting. Draft dan Cancelled
-          menggunakan tanggal dibuat.
+          menggunakan tanggal dibuat. Print Receiving List hanya memuat
+          Receiving Posted berdasarkan tanggal posting pada filter di atas;
+          Draft masuk list setelah diposting, mengikuti tanggal post-nya.
+          Kolom tanggal di tabel menampilkan Tanggal Post (baris utama) dan
+          Tanggal Receiving (baris kecil di bawahnya) agar tidak tertukar.
         </p>
       </div>
 
@@ -2392,7 +2834,9 @@ export default function ReceivingPage() {
           <table className="min-w-full divide-y divide-gray-200 text-sm">
             <thead className="bg-gray-50 text-left">
               <tr>
-                <th className="px-4 py-3 font-medium">Tanggal</th>
+                <th className="px-4 py-3 font-medium">
+                  Tanggal Post / Receiving
+                </th>
                 <th className="px-4 py-3 font-medium">Nomor Receiving</th>
                 <th className="px-4 py-3 font-medium">Invoice Supplier</th>
                 <th className="px-4 py-3 font-medium">PO / Supplier</th>
@@ -2426,7 +2870,26 @@ export default function ReceivingPage() {
               ) : (
                 records.map((record) => (
                   <tr key={record.id}>
-                    <td className="px-4 py-3">{formatDateIndonesia(record.receiving_date)}</td>
+                    <td className="px-4 py-3">
+                      {record.posted_at ? (
+                        <>
+                          <div>{formatPostedDate(record)}</div>
+                          <div className="text-xs text-gray-500">
+                            Receiving{" "}
+                            {formatDateIndonesia(record.receiving_date)}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div>
+                            {formatDateIndonesia(record.receiving_date)}
+                          </div>
+                          <div className="text-xs text-gray-500">
+                            Belum posting
+                          </div>
+                        </>
+                      )}
+                    </td>
 
                     <td className="px-4 py-3 font-medium">
                       {record.receiving_number}
