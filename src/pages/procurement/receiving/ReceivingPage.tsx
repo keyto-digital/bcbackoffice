@@ -1623,11 +1623,18 @@ export default function ReceivingPage() {
           (record, index) => `
           <tr>
             <td style="text-align:center">${index + 1}</td>
-            <td style="text-align:center;white-space:nowrap">${escapeHtml(
+            <td style="text-align:center"><div style="white-space:nowrap">${escapeHtml(
               formatDateIndonesia(
                 record.posted_at ? new Date(record.posted_at) : null,
               ),
-            )}</td>
+            )}</div>${
+              formatPostedDate(record) !==
+              formatDateIndonesia(record.receiving_date)
+                ? `<div class="small">Receiving<br />${escapeHtml(
+                    formatDateIndonesia(record.receiving_date),
+                  )}</div>`
+                : ""
+            }</td>
             <td style="white-space:nowrap">${escapeHtml(
               record.receiving_number,
             )}</td>
@@ -1654,7 +1661,7 @@ export default function ReceivingPage() {
         formatDateIndonesia(dateTo) || "-"
       }`;
 
-      const printWindow = window.open("", "_blank", "width=1100,height=800");
+      const printWindow = window.open("", "_blank", "width=900,height=1100");
 
       if (!printWindow) {
         window.alert("Popup print diblokir browser.");
@@ -1667,9 +1674,9 @@ export default function ReceivingPage() {
         <head>
           <title>Receiving List ${escapeHtml(periodePosting)}</title>
           <style>
-            @page { size: A4 landscape; margin: 12mm; }
-            body { font-family: Arial, sans-serif; font-size: 12px; color: #111827; }
-            h1 { margin: 0; font-size: 22px; letter-spacing: 1px; }
+            @page { size: A4 portrait; margin: 12mm; }
+            body { font-family: Arial, sans-serif; font-size: 11px; color: #111827; }
+            h1 { margin: 0; font-size: 20px; letter-spacing: 1px; }
             .header {
               display: flex;
               justify-content: space-between;
@@ -1678,9 +1685,17 @@ export default function ReceivingPage() {
               padding-bottom: 12px;
               margin-bottom: 14px;
             }
-            .small { font-size: 10px; color: #6b7280; }
-            table { width: 100%; border-collapse: collapse; }
-            th, td { border: 1px solid #374151; padding: 6px 7px; vertical-align: top; }
+            .header-info { text-align: right; line-height: 1.5; }
+            .small { font-size: 9.5px; color: #6b7280; }
+            table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+            thead { display: table-header-group; }
+            tr { page-break-inside: avoid; }
+            th, td {
+              border: 1px solid #374151;
+              padding: 5px 6px;
+              vertical-align: top;
+              overflow-wrap: break-word;
+            }
             th { background: #e5e7eb; text-align: left; }
             tfoot td { background: #f3f4f6; font-weight: bold; }
             .signatures {
@@ -1689,7 +1704,7 @@ export default function ReceivingPage() {
               margin-top: 42px;
               page-break-inside: avoid;
             }
-            .signature { width: 260px; text-align: center; }
+            .signature { width: 220px; text-align: center; }
             .signature .space { height: 64px; }
             .signature .name {
               border-top: 1px solid #111827;
@@ -1704,7 +1719,7 @@ export default function ReceivingPage() {
               <h1>RECEIVING LIST</h1>
               <div>Daftar Penerimaan Barang (Posted)</div>
             </div>
-            <div>
+            <div class="header-info">
               <strong>Periode Posting:</strong> ${escapeHtml(periodePosting)}<br />
               <strong>Jumlah Receiving:</strong> ${printRows.length}<br />
               <strong>Dicetak:</strong> ${escapeHtml(
@@ -1718,6 +1733,15 @@ export default function ReceivingPage() {
           </div>
 
           <table>
+            <colgroup>
+              <col style="width:5%" />
+              <col style="width:14%" />
+              <col style="width:16%" />
+              <col style="width:16%" />
+              <col style="width:23%" />
+              <col style="width:11%" />
+              <col style="width:15%" />
+            </colgroup>
             <thead>
               <tr>
                 <th style="text-align:center">No</th>
