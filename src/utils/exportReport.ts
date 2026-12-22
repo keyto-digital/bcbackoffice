@@ -69,6 +69,9 @@ export interface ExportColumn {
     value: unknown,
     row: Record<string, unknown>,
   ) => string | number | boolean | null;
+  // Format angka Excel (mis. "#,##0.00"). Nilai sel harus tetap number
+  // agar Excel mengenalinya sebagai angka yang bisa dihitung, bukan teks.
+  numberFormat?: string;
 }
 
 export interface ExportReportOptions {
@@ -102,10 +105,41 @@ export function exportReport({
 
   const worksheet = XLSX.utils.json_to_sheet(data);
 
+  // Terapkan format angka Excel pada kolom yang memintanya, hanya pada
+  // sel yang nilainya benar-benar number.
+  columns.forEach((column, columnIndex) => {
+    if (!column.numberFormat) {
+      return;
+    }
+
+    data.forEach((_, rowIndex) => {
+      const cellAddress = XLSX.utils.encode_cell({
+        r: rowIndex + 1,
+        c: columnIndex,
+      });
+      const cell = worksheet[cellAddress];
+
+      if (cell && typeof cell.v === "number") {
+        cell.z = column.numberFormat;
+      }
+    });
+  });
+
   const columnWidths = columns.map((column) => {
     const maxLength = Math.max(
       column.label.length,
-      ...data.map((row) => String(row[column.label] ?? "").length),
+      ...data.map((row) => {
+        const value = row[column.label];
+
+        if (typeof value === "number" && column.numberFormat) {
+          // Perkiraan panjang tampil: pemisah ribuan + 2 desimal.
+          const digits = String(Math.trunc(Math.abs(value))).length;
+
+          return digits + Math.floor((digits - 1) / 3) + 3;
+        }
+
+        return String(value ?? "").length;
+      }),
     );
 
     return {

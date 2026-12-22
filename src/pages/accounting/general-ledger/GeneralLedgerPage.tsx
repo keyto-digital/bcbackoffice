@@ -1297,19 +1297,23 @@ export default function GeneralLedgerPage() {
           {
             label: "Debit",
             key: "debit",
-            format: (value) =>
-              Number(value ?? 0) ? formatCurrency(Number(value)) : "",
+            // Tetap number + format angka Excel, jangan dijadikan teks
+            // berformat Indonesia agar bisa langsung dihitung di Excel.
+            format: (value) => (Number(value ?? 0) ? Number(value) : null),
+            numberFormat: "#,##0.00",
           },
           {
             label: "Kredit",
             key: "credit",
-            format: (value) =>
-              Number(value ?? 0) ? formatCurrency(Number(value)) : "",
+            format: (value) => (Number(value ?? 0) ? Number(value) : null),
+            numberFormat: "#,##0.00",
           },
           {
             label: "Saldo",
             key: "balance",
-            format: (value) => formatBalance(Number(value ?? 0)),
+            format: (value) =>
+              Number(value ?? 0) ? Number(value) : null,
+            numberFormat: "#,##0.00",
           },
         ],
 
